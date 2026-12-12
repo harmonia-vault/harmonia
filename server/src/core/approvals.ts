@@ -1,12 +1,23 @@
-// 手机批准解密与写入（docs/protocol.md 3.9，设计文档 17.4）。没有开启本机解密的授权，客户端设备发起请求并保持
+// 手机批准解密与写入（docs/protocol.md 3.9，设计文档 17.4、20.4）。没有开启本机解密的授权，客户端设备发起请求并保持
 // 等待连接，管理设备核对后批准。服务端只转发：读取结果用请求里的临时公钥加密、由 root 签名，服务端解不开也换不了；
 // 写入由管理设备解开加密给自己的那一份后自己写入。
 import type { Hono } from "hono";
 import { one } from "./db";
 import { readJson, requireDevice, type Deps, type Device } from "./context";
-import { grantedEnvs, vaultNames, type GrantedEnv } from "./access";
-import { expand } from "./refs";
+import { grantedVaults, vaultNames, type GrantedVault } from "./access";
+import {
+  authorizationGuard,
+  authorizationRoutes,
+  MAX_ITEMS,
+  pruneAuthorizations,
+  recordAuthorization,
+  SCOPES,
+  type ApprovalDetailItem,
+  type Scope,
+} from "./authorizations";
 import { sendRequestNotifications } from "./push";
+
+export { authorizationGuard, pruneAuthorizations };
 import {
   approvalGrantMsg,
   approvalRequestMsg,
@@ -36,9 +47,6 @@ const WAITER_TIMEOUT = 25_000;
 /** 每台设备与整个账号同时等待批准的请求上限（docs/protocol.md 3.8）。 */
 const MAX_PENDING_DEVICE = 3;
 const MAX_PENDING_ACCOUNT = 20;
-const MAX_ITEMS = 200;
-const SCOPES = ["once", "terminal", "all"] as const;
-type Scope = (typeof SCOPES)[number];
 
 /** 等待连接的键：与配对的等待连接共用一套，靠前缀区分。 */
 export const APPROVAL_KEY = "approval:";
@@ -56,19 +64,15 @@ type Approval = {
   expires_at: number;
 };
 
-type DetailItem = { environmentId: string; name: string; vaultId?: string };
-type Detail = { kind: "read" | "write"; deviceId: string; createdAt: number; items: DetailItem[]; delete: DetailItem[] };
-
-/** 授权里的一项：环境里的名字，以及批准时它在变量库里的位置和版本。 */
-type AuthItem = { environmentId: string; name: string; vaultId: string; source: string; seq: number };
-type Authorization = {
-  id: string;
-  device_id: string;
-  items: string;
-  env_refs: string;
-  scope: Scope;
-  expires_at: number;
-  created_at: number;
+type DetailItem = ApprovalDetailItem;
+type Detail = {
+  kind: "read" | "write";
+  deviceId: string;
+  createdAt: number;
+  command: string;
+  cwd: string;
+  items: DetailItem[];
+  delete: DetailItem[];
 };
 
 const approvalById = (deps: Deps, approvalId: string) =>
@@ -79,9 +83,7 @@ const waiting = (deps: Deps, approvalId: string) => deps.waiters.waiting(APPROVA
 function parseItems(raw: unknown, what: string): DetailItem[] {
   return arr(raw ?? [], what).map((v) => {
     const o = obj(v, what);
-    const item: DetailItem = { environmentId: id(o.environmentId, "环境 ID"), name: varName(o.name) };
-    if (o.vaultId !== undefined) item.vaultId = id(o.vaultId, "变量库 ID");
-    return item;
+    return { vaultId: id(o.vaultId, "变量库 ID"), name: varName(o.name) };
   });
 }
 
@@ -94,8 +96,8 @@ function parseDetail(raw: string): Detail & { ephPub?: string } {
     throw e instanceof SyntaxError ? bad("请求详情不是有效的 JSON。") : e;
   }
   if (o.kind !== "read" && o.kind !== "write") throw bad("请求类型只能是 read 或 write。");
-  str(o.command ?? "", "命令", 1000);
-  str(o.cwd ?? "", "目录", 1000);
+  const command = str(o.command ?? "", "命令", 1000);
+  const cwd = str(o.cwd ?? "", "目录", 1000);
   const items = parseItems(o.items, "变量列表");
   const del = parseItems(o.delete, "删除列表");
   const total = items.length + del.length;
@@ -104,51 +106,41 @@ function parseDetail(raw: string): Detail & { ephPub?: string } {
     kind: o.kind,
     deviceId: id(o.deviceId, "设备 ID"),
     createdAt: int(o.createdAt, "createdAt"),
+    command,
+    cwd,
     items,
     delete: del,
   };
   if (o.kind === "read") {
-    if (del.length || items.some((i) => i.vaultId)) throw bad("读取请求只能列出要读取的变量。");
+    if (del.length) throw bad("读取请求只能列出要读取的变量。");
     detail.ephPub = bin(o.ephPub, "临时公钥", 32);
   }
   return detail;
 }
 
 /**
- * 按服务端数据检查请求：环境授权给了这台设备、没有到期、没有开启本机解密，名字在环境里；
- * 写入请求还要读写权限、可以修改的引用，新增变量要在可以新增的变量库里且名字不重复。
+ * 按服务端数据检查请求：变量库授权给了这台设备、没有到期、没有开启本机解密；
+ * 读取与删除要求变量已存在；写入请求还要求读写权限。
  */
 function checkDetail(deps: Deps, d: Device, detail: Detail) {
-  const envs = new Map(grantedEnvs(deps.sql, d, deps.now()).map((e) => [e.id, e]));
+  const vaults = new Map(grantedVaults(deps.sql, d, deps.now()).map((v) => [v.id, v]));
   const names = vaultNames(deps.sql);
-  const env = (it: DetailItem): GrantedEnv => {
-    const e = envs.get(it.environmentId);
-    if (!e) throw forbidden("请求的环境没有授权给这台设备，或者授权已到期。");
-    if (e.local_decrypt) throw bad(`环境“${e.name}”开启了本机解密，不需要手机批准。`);
-    if (detail.kind === "write" && e.role !== "rw") throw forbidden(`这台设备对环境“${e.name}”只有只读权限。`);
-    return e;
+  const vault = (it: DetailItem): GrantedVault => {
+    const v = vaults.get(it.vaultId);
+    if (!v) throw forbidden("请求的变量库没有授权给这台设备，或者授权已到期。");
+    if (v.local_decrypt) throw bad(`变量库“${v.name}”开启了本机解密，不需要手机批准。`);
+    if (detail.kind === "write" && v.role !== "rw") throw forbidden(`这台设备对变量库“${v.name}”只有只读权限。`);
+    return v;
   };
-  const itemIn = (e: GrantedEnv, name: string) => expand(e.refs, names).items.find((i) => i.name === name);
   for (const it of detail.items) {
-    const e = env(it);
-    const existing = itemIn(e, it.name);
-    if (detail.kind === "read") {
-      if (!existing) throw bad(`环境“${e.name}”里没有 ${it.name}。`);
-      continue;
-    }
-    if (it.vaultId) {
-      const creatable = e.refs.some((r) => r.vaultId === it.vaultId && r.scope === "all");
-      if (!creatable || !one(deps.sql, `SELECT 1 FROM vaults WHERE id = ?`, it.vaultId)) {
-        throw forbidden(`不能通过环境“${e.name}”在这个变量库里新增变量。`);
-      }
-      if (existing || names(it.vaultId).includes(it.name)) throw bad(`${it.name} 已经存在，请改为修改。`);
-    } else if (!existing) {
-      throw bad(`环境“${e.name}”里没有 ${it.name}。`);
+    const v = vault(it);
+    if (detail.kind === "read" && !names(v.id).includes(it.name)) {
+      throw bad(`变量库“${v.name}”里没有 ${it.name}。`);
     }
   }
   for (const it of detail.delete) {
-    const e = env(it);
-    if (!itemIn(e, it.name)) throw bad(`环境“${e.name}”里没有 ${it.name}。`);
+    const v = vault(it);
+    if (!names(v.id).includes(it.name)) throw bad(`变量库“${v.name}”里没有 ${it.name}。`);
   }
 }
 
@@ -171,16 +163,6 @@ function checkPayload(raw: string) {
 
 function approvalView(a: Approval) {
   return { id: a.id, deviceId: a.device_id, detail: a.detail, payload: a.payload, sig: a.sig, createdAt: a.created_at, expiresAt: a.expires_at };
-}
-
-function authorizationView(x: Authorization) {
-  return {
-    id: x.id,
-    deviceId: x.device_id,
-    items: (JSON.parse(x.items) as AuthItem[]).map((i) => ({ environmentId: i.environmentId, name: i.name })),
-    scope: x.scope,
-    expiresAt: x.expires_at,
-  };
 }
 
 /** 发起方离开：仍在等待的请求作废，通知管理设备刷新。 */
@@ -219,49 +201,6 @@ export function checkApprovalWaiters(deps: Deps, list: { key: string; seenAt: nu
     deps.waiters.close(w.key, a ? resultMessage(a) : undefined);
   }
   if (changed) deps.notifier.send("managers", { type: "approval" });
-}
-
-/** 结束一项正在生效的授权，通知那台设备的保管进程。 */
-function endAuthorization(deps: Deps, x: Authorization) {
-  deps.sql.run(`DELETE FROM authorizations WHERE id = ?`, x.id);
-  deps.notifier.send({ device: x.device_id }, { type: "authorization-ended", id: x.id });
-}
-
-/**
- * 结束不再成立的授权：到期、设备被撤销、环境的授权被删除或到期或改为本机解密、环境的引用改变、
- * 授权里的变量被修改或删除。在每个修改数据的请求之后调用。
- */
-export function pruneAuthorizations(deps: Deps) {
-  const { sql } = deps;
-  const rows = sql.all<Authorization>(`SELECT * FROM authorizations`);
-  if (!rows.length) return;
-  const now = deps.now();
-  const refs = new Map(sql.all<{ id: string; refs: string }>(`SELECT id, refs FROM environments`).map((e) => [e.id, e.refs]));
-  for (const x of rows) {
-    const d = one<Device>(sql, `SELECT * FROM devices WHERE id = ?`, x.device_id);
-    const ok = (() => {
-      if (!d || d.status !== "active") return false;
-      if (x.expires_at !== 0 && x.expires_at <= now) return false;
-      const grants = new Map(grantedEnvs(sql, d, now).map((e) => [e.id, e]));
-      const snapshot = JSON.parse(x.env_refs) as Record<string, string>;
-      for (const [envId, stored] of Object.entries(snapshot)) {
-        if (refs.get(envId) !== stored) return false;
-        const g = grants.get(envId);
-        if (!g || g.local_decrypt) return false;
-      }
-      for (const it of JSON.parse(x.items) as AuthItem[]) {
-        const v = one<{ seq: number; deleted: number }>(
-          sql,
-          `SELECT seq, deleted FROM variables WHERE vault_id = ? AND name = ?`,
-          it.vaultId,
-          it.source,
-        );
-        if (!v || v.deleted || v.seq !== it.seq) return false;
-      }
-      return true;
-    })();
-    if (!ok) endAuthorization(deps, x);
-  }
 }
 
 export function approvalRoutes(app: Hono, deps: Deps) {
@@ -363,19 +302,25 @@ export function approvalRoutes(app: Hono, deps: Deps) {
     let result: Record<string, unknown> = {};
     let scope: Scope = "once";
     let expiresAt = 0;
+    let unlockVaults: string[] = [];
     if (a.kind === "read") {
       const sealed = bin(body.sealed, "批准结果", undefined, 2_000_000);
       const sig = bin(body.sig, "签名", 64);
       scope = body.scope as Scope;
       if (!SCOPES.includes(scope)) throw bad("授权范围只能是 once、terminal 或 all。");
       expiresAt = scope === "once" ? 0 : int(body.expiresAt, "到期时间");
+      if (body.unlockVaults !== undefined) {
+        if (scope === "once") throw bad("仅这一次批准不能同时解锁整个变量库。");
+        unlockVaults = arr(body.unlockVaults, "整库解锁列表").map((v) => id(v, "变量库 ID"));
+        if (new Set(unlockVaults).size !== unlockVaults.length) throw bad("整库解锁列表里有重复的变量库。");
+      }
       const rootPub = one<{ root_pub: string }>(sql, `SELECT root_pub FROM account WHERE id = 1`)!.root_pub;
       if (!(await verifyEd25519(rootPub, await approvalGrantMsg(a.id, sealed), sig))) throw bad("批准结果的签名不对。");
       result = { sealed, sig };
     }
     sql.transaction(() => {
       const cur = pendingApproval(approvalId);
-      if (cur.kind === "read" && scope !== "once") recordAuthorization(deps, cur, scope, expiresAt);
+      if (cur.kind === "read" && scope !== "once") recordAuthorization(deps, cur, scope, expiresAt, unlockVaults);
       sql.run(`UPDATE approvals SET status = 'approved', result = ? WHERE id = ?`, JSON.stringify(result), cur.id);
     });
     deps.waiters.close(APPROVAL_KEY + a.id, { type: "approved", result });
@@ -392,58 +337,5 @@ export function approvalRoutes(app: Hono, deps: Deps) {
     return c.json({});
   });
 
-  app.get("/api/v1/authorizations", async (c) => {
-    const d = await requireDevice(c, deps);
-    pruneAuthorizations(deps);
-    const rows =
-      d.kind === "manager"
-        ? sql.all<Authorization>(`SELECT * FROM authorizations ORDER BY created_at`)
-        : sql.all<Authorization>(`SELECT * FROM authorizations WHERE device_id = ? ORDER BY created_at`, d.id);
-    return c.json({ authorizations: rows.map(authorizationView) });
-  });
-
-  app.post("/api/v1/authorizations/:id/end", async (c) => {
-    const d = await requireDevice(c, deps);
-    const x = one<Authorization>(sql, `SELECT * FROM authorizations WHERE id = ?`, c.req.param("id"));
-    if (x && (d.kind === "manager" || x.device_id === d.id)) endAuthorization(deps, x);
-    return c.json({});
-  });
+  authorizationRoutes(app, deps);
 }
-
-/** 每个修改数据的请求之后，结束不再成立的授权（授权、环境、设备、变量的变化都会影响）。注册在全部路由之前。 */
-export function authorizationGuard(app: Hono, deps: Deps) {
-  app.use(async (c, next) => {
-    await next();
-    if (c.req.method !== "GET") pruneAuthorizations(deps);
-  });
-}
-
-/** 读取请求批准时记录授权：环境里的名字、所在变量库和原名、当时的版本，以及各环境的引用。 */
-function recordAuthorization(deps: Deps, a: Approval, scope: Scope, expiresAt: number) {
-  const { sql } = deps;
-  const d = one<Device>(sql, `SELECT * FROM devices WHERE id = ?`, a.device_id)!;
-  const detail = JSON.parse(a.detail) as Detail;
-  const envs = new Map(grantedEnvs(sql, d, deps.now()).map((e) => [e.id, e]));
-  const names = vaultNames(sql);
-  const items: AuthItem[] = [];
-  const envRefs: Record<string, string> = {};
-  for (const it of detail.items) {
-    const e = envs.get(it.environmentId);
-    const found = e && expand(e.refs, names).items.find((i) => i.name === it.name);
-    if (!e || !found) throw conflict("请求的环境在这期间有变化，请让电脑重新发起。");
-    const v = one<{ seq: number }>(sql, `SELECT seq FROM variables WHERE vault_id = ? AND name = ?`, found.vaultId, found.source);
-    items.push({ environmentId: e.id, name: it.name, vaultId: found.vaultId, source: found.source, seq: v?.seq ?? 0 });
-    envRefs[e.id] = one<{ refs: string }>(sql, `SELECT refs FROM environments WHERE id = ?`, e.id)!.refs;
-  }
-  sql.run(
-    `INSERT OR REPLACE INTO authorizations (id, device_id, items, env_refs, scope, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    a.id,
-    a.device_id,
-    JSON.stringify(items),
-    JSON.stringify(envRefs),
-    scope,
-    expiresAt,
-    deps.now(),
-  );
-}
-

@@ -173,7 +173,7 @@ class _ReviewPairingPageState extends State<ReviewPairingPage> {
   Future<void> _approve() async {
     final grants = [for (final MapEntry(key: id, value: d) in _drafts.entries) grantFrom(id, d, null)];
     if (!_manager && grants.isEmpty) {
-      final ok = await confirmDialog(context, title: '不授权任何环境？', body: '这台设备接入后暂时无法访问任何变量，之后可以在设备详情中调整。', ok: '仍然批准');
+      final ok = await confirmDialog(context, title: '不授权任何变量库？', body: '这台设备接入后暂时无法访问任何变量，之后可以在设备详情中调整。', ok: '仍然批准');
       if (!ok) return;
     }
     if (!mounted || !await confirmIdentity(context, '验证身份以批准“${p.name}”')) return;
@@ -259,7 +259,7 @@ class _ReviewPairingPageState extends State<ReviewPairingPage> {
 
   List<Widget> _controls() {
     if (_gone) return [FilledButton(onPressed: () => Navigator.pop(context), child: const Text('关闭'))];
-    final envs = widget.c.vault.environments;
+    final vaults = widget.c.vault.vaults;
     return [
       if (!widget.scanned) ...[
         const SizedBox(height: Space.md),
@@ -279,14 +279,14 @@ class _ReviewPairingPageState extends State<ReviewPairingPage> {
             value: _manager,
             onChanged: (v) => setState(() => _manager = v),
             title: const Text('作为管理设备'),
-            subtitle: const Text('管理设备可以访问全部变量库和环境，并能批准其他设备。\n只给你自己的设备开启。'),
+            subtitle: const Text('管理设备可以访问全部变量库，并能批准其他设备。\n只给你自己的设备开启。'),
           ),
         ),
       ],
       if (!_manager) ...[
-        const SectionTitle('允许访问的环境'),
-        if (envs.isEmpty)
-          const Banner2('还没有任何环境，批准后可以随时在设备详情中授权。')
+        const SectionTitle('允许访问的变量库'),
+        if (vaults.isEmpty)
+          const Banner2('还没有任何变量库，批准后可以随时在设备详情中授权。')
         else
           PairingGrants(c: widget.c, deviceName: p.name, drafts: _drafts, onChanged: () => setState(() {})),
       ],

@@ -31,11 +31,11 @@ class PendingApprovals extends StatelessWidget {
                   '${a.isWrite ? '请求写入' : '请求使用'} ${a.items.length + a.deletes.length} 个变量 · 请求码 ${a.code}',
                 ),
                 trailing: const ListRowChevron(),
-                selected: WorkspaceScope.maybeOf(context)?.selected[2]?.id == 'approval:${a.id}',
+                selected: WorkspaceScope.maybeOf(context)?.selected[1]?.id == 'approval:${a.id}',
                 onTap: () => openWorkspaceEntry(
                   context,
                   WorkspaceEntry(
-                    tab: 2,
+                    tab: 1,
                     id: 'approval:${a.id}',
 
                     page: (_) => ApprovalPage(c: c, request: a),

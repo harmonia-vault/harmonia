@@ -1,4 +1,4 @@
-// 环境授权与环境选择使用底部弹层；保存时做什么由设备详情或扫码批准流程决定。
+// 变量库授权与变量库选择使用底部弹层；保存时做什么由设备详情或扫码批准流程决定。
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
@@ -28,30 +28,30 @@ int expiryFrom(String label) {
   return d == null ? 0 : DateTime.now().add(d).millisecondsSinceEpoch;
 }
 
-/// 新授权的环境默认不开启无人值守使用（本机解密）：电脑每次用变量时在手机上批准（设计文档 17.2）。
+/// 新授权的变量库默认不开启无人值守使用（本机解密）：电脑每次用变量时在手机上批准。
 const defaultLocalDecrypt = false;
 
-/// “无人值守使用（本机解密）”开关下方的说明，以及开启时确认框里的风险说明（设计文档 17.2、19.3）。
+/// “无人值守使用（本机解密）”开关下方的说明，以及开启时确认框里的风险说明。
 const localDecryptOn = '无需手机批准，仅建议在服务器或 CI 上开启';
 const localDecryptOff = '每次使用需在手机上批准';
-const localDecryptRisk = '开启后，相关变量库的密钥将保存在此设备上，能访问此设备文件的人员或程序均可解密其中的变量。';
+const localDecryptRisk = '开启后，该变量库的密钥将保存在此设备上，能访问此设备文件的人员或程序均可解密其中的变量。';
 
-/// 一个环境的授权设置。期限是选项文字；已有授权的到期时间不在选项里时，是它的到期说明。
-/// 期限只对无人值守使用有意义：需手机批准的授权一直有效（设计文档 19.3）。
+/// 一个变量库的授权设置。期限是选项文字；已有授权的到期时间不在选项里时，是它的到期说明。
+/// 期限只对无人值守使用有意义：需手机批准的授权一直有效。
 typedef GrantDraft = ({String role, String expiry, bool local});
 
-/// 新添加的环境：只读、不开启无人值守使用。
+/// 新添加的变量库：只读、不开启无人值守使用。
 const newGrantDraft = (role: 'ro', expiry: _forever, local: defaultLocalDecrypt);
 
 GrantDraft draftOf(Grant g) => (role: g.role, expiry: formatExpiry(g.expiresAt), local: g.localDecrypt);
 
 /// 按面板里的设置生成授权：期限没改时沿用原来的到期时间，激活状态和顺序不变；
 /// 没有开启无人值守使用时一直有效（以前设过期限的，这次保存后改为一直有效）。
-Grant grantFrom(String envId, GrantDraft d, Grant? old) {
+Grant grantFrom(String vaultId, GrantDraft d, Grant? old) {
   int expiresAt = 0;
   if (d.local) expiresAt = _expiryChoices.containsKey(d.expiry) ? expiryFrom(d.expiry) : (old?.expiresAt ?? 0);
   return Grant(
-    envId,
+    vaultId,
     d.role,
     expiresAt,
     localDecrypt: d.local,
@@ -90,11 +90,11 @@ Widget grantSummary(BuildContext context, GrantDraft d, {bool active = true}) {
   );
 }
 
-/// 打开环境授权底部弹层；保存成功后关闭面板。
-/// [onRemove] 为 null 表示这是新添加的环境，不显示“取消对这个环境的授权”。
+/// 打开变量库授权底部弹层；保存成功后关闭面板。
+/// [onRemove] 为 null 表示这是新添加的变量库，不显示“取消对这个变量库的授权”。
 Future<void> showGrantSheet(
   BuildContext context, {
-  required String envName,
+  required String vaultName,
   required String deviceName,
   required GrantDraft initial,
   required Future<bool> Function(BuildContext, GrantDraft) onSave,
@@ -102,18 +102,18 @@ Future<void> showGrantSheet(
 }) => _showGrantPanel<void>(
   context,
   builder: (_) =>
-      _GrantSheet(envName: envName, deviceName: deviceName, initial: initial, onSave: onSave, onRemove: onRemove),
+      _GrantSheet(vaultName: vaultName, deviceName: deviceName, initial: initial, onSave: onSave, onRemove: onRemove),
 );
 
 class _GrantSheet extends StatefulWidget {
   const _GrantSheet({
-    required this.envName,
+    required this.vaultName,
     required this.deviceName,
     required this.initial,
     required this.onSave,
     required this.onRemove,
   });
-  final String envName, deviceName;
+  final String vaultName, deviceName;
   final GrantDraft initial;
   final Future<bool> Function(BuildContext, GrantDraft) onSave;
   final Future<bool> Function(BuildContext)? onRemove;
@@ -165,7 +165,7 @@ class _GrantSheetState extends State<_GrantSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            widget.envName,
+            widget.vaultName,
             style: TextStyle(color: p.ink, fontSize: 22, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 4),
@@ -225,7 +225,7 @@ class _GrantSheetState extends State<_GrantSheet> {
                       Transform.translate(
                         offset: Offset(8, 0),
                         child: AppSelect<String>(
-                          semanticLabel: '“${widget.envName}”无人值守使用的期限',
+                          semanticLabel: '“${widget.vaultName}”无人值守使用的期限',
                           value: _d.expiry,
                           options: [for (final k in expiryOptions) (value: k, label: k)],
                           onChanged: (v) => setState(() => _d = (role: _d.role, expiry: v, local: _d.local)),
@@ -235,7 +235,7 @@ class _GrantSheetState extends State<_GrantSheet> {
                   ),
                 ),
                 const SizedBox(height: 2),
-                Text('到期后这台电脑不能再使用这个环境', style: TextStyle(color: p.mute, fontSize: 13)),
+                Text('到期后这台电脑不能再使用这个变量库', style: TextStyle(color: p.mute, fontSize: 13)),
               ],
             ],
           ),
@@ -246,7 +246,7 @@ class _GrantSheetState extends State<_GrantSheet> {
             TextButton(
               style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
               onPressed: _remove,
-              child: const Text('取消对这个环境的授权'),
+              child: const Text('取消对这个变量库的授权'),
             ),
           ],
         ],
@@ -255,37 +255,38 @@ class _GrantSheetState extends State<_GrantSheet> {
   }
 }
 
-/// 从还没授权的环境中选一个，选择与编辑均使用底部弹层。
-Future<Environment?> pickEnvironment(BuildContext context, List<Environment> envs) => _showGrantPanel<Environment>(
-  context,
-  builder: (context) => Column(
-    mainAxisSize: MainAxisSize.min,
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(24, 4, 24, Space.sm),
-        child: Text('添加环境', style: Theme.of(context).textTheme.titleLarge),
+/// 从还没授权的变量库中选一个，选择与编辑均使用底部弹层。
+Future<VaultInfo?> pickVault(BuildContext context, List<VaultInfo> vaults, int Function(String vaultId) countOf) =>
+    _showGrantPanel<VaultInfo>(
+      context,
+      builder: (context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 4, 24, Space.sm),
+            child: Text('添加变量库', style: Theme.of(context).textTheme.titleLarge),
+          ),
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(Space.sm, 0, Space.sm, Space.lg),
+              children: [
+                for (final v in vaults)
+                  ListTile(
+                    contentPadding: listRowPadding,
+                    leading: const Icon(CupertinoIcons.archivebox),
+                    title: Text(v.name),
+                    subtitle: Text('${countOf(v.id)} 个变量'),
+                    trailing: const ListRowChevron(),
+                    onTap: () => Navigator.pop(context, v),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
-      Flexible(
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(Space.sm, 0, Space.sm, Space.lg),
-          children: [
-            for (final e in envs)
-              ListTile(
-                contentPadding: listRowPadding,
-                leading: const Icon(CupertinoIcons.square_stack_3d_up),
-                title: Text(e.name),
-                subtitle: Text('${e.items.length} 个变量'),
-                trailing: const ListRowChevron(),
-                onTap: () => Navigator.pop(context, e),
-              ),
-          ],
-        ),
-      ),
-    ],
-  ),
-);
+    );
 
 /// 复用框架的底部面板路由、拖拽关闭与安全区，玻璃表面不再额外缩放。
 Future<T?> _showGrantPanel<T>(BuildContext context, {required WidgetBuilder builder}) {
@@ -339,9 +340,9 @@ Future<T?> _showGrantPanel<T>(BuildContext context, {required WidgetBuilder buil
   );
 }
 
-/// 卡片末尾的“添加环境”一行。
-class AddEnvironmentRow extends StatelessWidget {
-  const AddEnvironmentRow({super.key, required this.onTap});
+/// 卡片末尾的“添加变量库”一行。
+class AddVaultRow extends StatelessWidget {
+  const AddVaultRow({super.key, required this.onTap});
   final VoidCallback onTap;
 
   @override
@@ -351,7 +352,7 @@ class AddEnvironmentRow extends StatelessWidget {
       contentPadding: listRowPadding,
       leading: Icon(CupertinoIcons.add, color: accent),
       title: Text(
-        '添加环境',
+        '添加变量库',
         style: TextStyle(color: accent, fontWeight: FontWeight.w600),
       ),
       onTap: onTap,

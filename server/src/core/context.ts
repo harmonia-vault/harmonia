@@ -13,7 +13,9 @@ export type PushMessage =
   | { type: "revoked" }
   | { type: "update" }
   | { type: "approval" }
-  | { type: "authorization-ended"; id: string };
+  | { type: "authorization-ended"; id: string }
+  | { type: "authorization-ended-vault"; vaultId: string }
+  | { type: "authorization-ended-all" };
 export type PushTarget = "all" | "managers" | { device: string };
 
 export interface Notifier {

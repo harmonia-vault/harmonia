@@ -61,7 +61,7 @@ class _VariableEditPageState extends State<VariableEditPage> {
     final ok = await confirmDialog(
       context,
       title: '删除 ${widget.name}？',
-      body: '用到这个变量库的环境都会失去这个变量，电脑在下次同步时移除它。',
+      body: '已授权的电脑在下次同步时会移除这个变量。',
       ok: '删除',
       danger: true,
     );

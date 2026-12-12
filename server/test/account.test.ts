@@ -69,11 +69,11 @@ describe("注册与查询账号", () => {
     expect((await s.ok("GET", "/api/v1/instance")).registration).toMatchObject({ open: true, first: false });
     const b = await TestAccount.create(s);
     expect(b.accountId).not.toBe(a.accountId);
-    const envA = await a.createEnv(s, [a.phone.id]);
+    const vaultA = await a.createVault(s, [a.phone.id]);
     const syncB = await s.ok("GET", "/api/v1/sync?since=0", { token: b.phone.token });
-    expect(syncB.environments).toHaveLength(0);
+    expect(syncB.vaults).toHaveLength(0);
     // B 的令牌不能访问 A 的数据：令牌里的账号 ID 决定了路由目标。
-    const cross = await s.call("PATCH", `/api/v1/vaults/${envA}`, { token: b.phone.token, body: { name: "x" } });
+    const cross = await s.call("PATCH", `/api/v1/vaults/${vaultA}`, { token: b.phone.token, body: { name: "x" } });
     expect(cross.status).toBe(404);
   });
 
@@ -101,7 +101,7 @@ describe("注册与查询账号", () => {
   it("重置账号删除全部数据，邮箱可以重新注册", async () => {
     const s = new TestServer();
     const a = await TestAccount.create(s);
-    await a.createEnv(s, [a.phone.id]);
+    await a.createVault(s, [a.phone.id]);
     const { flow } = await s.ok("POST", "/api/v1/account-reset/request", { body: { email: a.email } });
     await s.ok("POST", "/api/v1/account-reset/complete", { body: { email: a.email, flow, code: s.lastCode("reset") } });
     expect(s.pushes.some((p) => p.msg.type === "revoked")).toBe(true);

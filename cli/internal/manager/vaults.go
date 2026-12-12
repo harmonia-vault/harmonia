@@ -3,42 +3,49 @@ package manager
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/harmonia-vault/harmonia/cli/internal/api"
 	hc "github.com/harmonia-vault/harmonia/cli/internal/crypto"
 )
 
-// VaultInfo 是列表里的一个变量库；Envs 是引用它的环境名。
+// VaultInfo 是列表里的一个变量库；Devices 是能读取它的设备数（管理设备加上未到期授权的电脑）。
 type VaultInfo struct {
-	ID    string   `json:"id"`
-	Name  string   `json:"name"`
-	Count int      `json:"count"`
-	Envs  []string `json:"envs"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Count   int    `json:"count"`
+	Devices int    `json:"devices"`
 }
 
 // Vaults 按创建先后列出全部变量库。
 func (s *Session) Vaults() []VaultInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now().UnixMilli()
 	out := []VaultInfo{}
-	for _, v := range s.info.Vaults {
-		info := VaultInfo{ID: v.ID, Name: v.Name, Count: len(s.cache.Variables[v.ID]), Envs: []string{}}
-		for _, e := range s.info.Environments {
-			for _, r := range e.Refs {
-				if r.VaultID == v.ID {
-					info.Envs = append(info.Envs, e.Name)
+	for _, v := range s.cache.Vaults {
+		devices := 0
+		for _, d := range s.info.Devices {
+			if d.Kind == "manager" {
+				devices++
+				continue
+			}
+			for _, g := range d.Grants {
+				if g.VaultID == v.ID && (g.ExpiresAt == 0 || g.ExpiresAt > now) {
+					devices++
+					break
 				}
 			}
 		}
-		out = append(out, info)
+		out = append(out, VaultInfo{ID: v.ID, Name: v.Name, Count: len(s.cache.Variables[v.ID]), Devices: devices})
 	}
 	return out
 }
 
-func (s *Session) vaultLocked(id string) (*api.ManagerVault, error) {
-	for i := range s.info.Vaults {
-		if s.info.Vaults[i].ID == id {
-			return &s.info.Vaults[i], nil
+func (s *Session) vaultLocked(id string) (*api.Vault, error) {
+	for i := range s.cache.Vaults {
+		if s.cache.Vaults[i].ID == id {
+			return &s.cache.Vaults[i], nil
 		}
 	}
 	return nil, errors.New("这个变量库不存在，可能已在其他设备上删除")
@@ -98,7 +105,7 @@ func (s *Session) RenameVault(ctx context.Context, id, name string) error {
 	return s.syncLocked(ctx)
 }
 
-// DeleteVault 删除变量库和其中的变量；引用它的环境里，这条引用变成“已失效”。
+// DeleteVault 删除变量库、其中的变量以及对它的全部授权。
 func (s *Session) DeleteVault(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

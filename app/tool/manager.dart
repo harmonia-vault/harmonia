@@ -42,31 +42,13 @@ Future<void> main(List<String> argv) async {
     return vault;
   }
 
-  String envId(String name) => vault.environments.firstWhere((e) => e.name == name || e.id == name).id;
   String vaultId(String name) => vault.vaults.firstWhere((v) => v.name == name || v.id == name).id;
-  // 授权写成 环境:权限[:nolocal]，nolocal 表示不开启本机解密。
+  // 授权写成 变量库:权限[:nolocal]，nolocal 表示不开启本机解密。
   Grant grant(String spec) {
     final p = spec.split(':');
-    return Grant(envId(p[0]), p[1], 0, localDecrypt: !p.contains('nolocal'));
+    return Grant(vaultId(p[0]), p[1], 0, localDecrypt: !p.contains('nolocal'));
   }
 
-  // 引用写成 变量库:all|pick[:原名=新名,原名...]，例如 共享:pick:OPENAI_API_KEY=LLM_KEY。
-  EnvRef ref(String spec) {
-    final p = spec.split(':');
-    final items = <RefItem>[];
-    for (final part in p.skip(2).where((x) => x.isNotEmpty)) {
-      for (final it in part.split(',')) {
-        final kv = it.split('=');
-        items.add(RefItem(kv[0], kv.length > 1 ? kv[1] : null));
-      }
-    }
-    return EnvRef(vaultId(p[0]), p[1], items: items);
-  }
-
-  // 变量：先按变量库找，找不到再按环境（用环境里的名字）。
-  Map<String, VarEntry> values(String target) => vault.vaults.any((v) => v.name == target || v.id == target)
-      ? vault.entries(vaultId(target))
-      : vault.envEntries(envId(target));
   DeviceInfo device(String name) => vault.devices.firstWhere((d) => d.name == name || d.id == name);
 
   // 注册会话在 register / verify 与 setup 之间保存在测试目录中。
@@ -102,28 +84,8 @@ Future<void> main(List<String> argv) async {
       final draft = account.prepareSetup();
       await vault.adopt(await account.completeSetup(await loadRegistration(), draft, opt('name', '测试手机')));
       print(draft.formattedCode);
-    case 'env-create':
-      // 新建变量库和引用它全部变量、可以修改的同名环境，测试里常用的一步准备。
-      final v = await loaded();
-      final id = await v.createVault(args[0]);
-      print(await v.createEnvironment(args[0], [EnvRef(id, 'all')]));
     case 'vault-create':
-      // 只建变量库。
       print(await (await loaded()).createVault(args[0]));
-    case 'env-define':
-      // env-define <环境名> <引用...>：环境不存在时新建，存在时整体替换引用。
-      final v = await loaded();
-      final refs = [for (final spec in args.sublist(1)) ref(spec)];
-      final existing = v.environments.where((e) => e.name == args[0]).firstOrNull;
-      if (existing == null) {
-        print(await v.createEnvironment(args[0], refs));
-      } else {
-        await v.saveEnvironment(existing.id, args[0], refs);
-        print(existing.id);
-      }
-    case 'env-delete':
-      await (await loaded()).deleteEnvironment(envId(args[0]));
-      print('ok');
     case 'vault-delete':
       await (await loaded()).deleteVault(vaultId(args[0]));
       print('ok');
@@ -132,10 +94,10 @@ Future<void> main(List<String> argv) async {
       print('ok');
     case 'var-get':
       await loaded();
-      print(values(args[0])[args[1]]?.value ?? '');
+      print(vault.entries(vaultId(args[0]))[args[1]]?.value ?? '');
     case 'var-note':
       await loaded();
-      print(values(args[0])[args[1]]?.note ?? '');
+      print(vault.entries(vaultId(args[0]))[args[1]]?.note ?? '');
     case 'pairing-code':
       // 生成配对码，输出 8 位码。
       print((await (await loaded()).createPairingCode()).code);
@@ -145,7 +107,7 @@ Future<void> main(List<String> argv) async {
         print('${p.name}\t${p.authorized ? 'authorized' : 'anonymous'}');
       }
     case 'approve':
-      // approve <核对码> <manager|环境:权限...>
+      // approve <核对码> <manager|变量库:权限...>
       final v = await loaded();
       final p = await v.pairingFromCode(args[0]);
       if (args[1] == 'manager') {
@@ -159,12 +121,12 @@ Future<void> main(List<String> argv) async {
       await v.updateGrants(device(args[0]), [for (final g in args.sublist(1)) grant(g)]);
       print('ok');
     case 'activation':
-      // 按给定顺序设置某台设备的激活状态，环境名后加 :off 表示停用。
+      // 按给定顺序设置某台设备的激活状态，变量库名后加 :off 表示停用。
       final v = await loaded();
       final d = device(args[0]);
-      final byEnv = {for (final g in d.grants) g.envId: g};
+      final byVault = {for (final g in d.grants) g.vaultId: g};
       await v.setActivation(d.id, [
-        for (final a in args.sublist(1)) byEnv[envId(a.split(':')[0])]!.copyWith(active: !a.endsWith(':off')),
+        for (final a in args.sublist(1)) byVault[vaultId(a.split(':')[0])]!.copyWith(active: !a.endsWith(':off')),
       ]);
       print('ok');
     case 'shell':
@@ -203,7 +165,8 @@ Future<void> main(List<String> argv) async {
         );
       }
     case 'approval-approve':
-      // approval-approve <请求码> [once|terminal:<分钟>|all:<分钟>|terminal:forever|all:forever]
+      // approval-approve <请求码> [once|terminal:<分钟>|all:<分钟>|terminal:forever|all:forever] [--unlock-vaults]
+      final unlockWhole = args.remove('--unlock-vaults');
       final v = await loaded();
       final a = (await v.pendingApprovals()).firstWhere((x) => x.code == args[0]);
       final problem = v.approvalProblem(a);
@@ -214,7 +177,8 @@ Future<void> main(List<String> argv) async {
         final spec = (args.length > 1 ? args[1] : 'once').split(':');
         final minutes = spec.length > 1 && spec[1] != 'forever' ? int.parse(spec[1]) : 0;
         final expiresAt = minutes == 0 ? 0 : DateTime.now().add(Duration(minutes: minutes)).millisecondsSinceEpoch;
-        await v.approveRead(a, scope: spec[0], expiresAt: expiresAt);
+        final unlockVaults = unlockWhole ? v.wholeVaultUnlockPreview(a).vaultIds : const <String>[];
+        await v.approveRead(a, scope: spec[0], expiresAt: expiresAt, unlockVaults: unlockVaults);
       }
       print('ok');
     case 'approval-reject':
@@ -223,7 +187,7 @@ Future<void> main(List<String> argv) async {
       await v.rejectApproval(a.id);
       print('ok');
     case 'authorizations':
-      // 正在生效的授权：设备名、范围、变量名。
+      // 正在生效的临时解锁：设备名、范围、变量名、ID。
       final v = await loaded();
       for (final x in await v.authorizations()) {
         print('${device(x.deviceId).name}\t${x.scope}\t${x.items.map((i) => i.name).join(',')}\t${x.id}');
@@ -232,11 +196,16 @@ Future<void> main(List<String> argv) async {
       final v = await loaded();
       await v.endAuthorization(args[0]);
       print('ok');
+    case 'authorization-end-all':
+      final v = await loaded();
+      final d = device(args[0]);
+      await v.endAllAuthorizations(deviceId: d.id, vaultId: args.length > 1 ? vaultId(args[1]) : null);
+      print('ok');
     case 'devices':
       final v = await loaded();
       for (final d in v.devices) {
         final grants = d.grants.map(
-          (g) => '${v.environment(g.envId).name}:${g.role}${g.active ? '' : ':off'}${g.localDecrypt ? '' : ':nolocal'}',
+          (g) => '${v.vaultInfo(g.vaultId).name}:${g.role}${g.active ? '' : ':off'}${g.localDecrypt ? '' : ':nolocal'}',
         );
         print(
           '${d.name}\t${d.kind}\t${grants.join(',')}\t${d.systemVars ? 'system-vars' : ''}\t${d.version}'

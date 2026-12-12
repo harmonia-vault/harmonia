@@ -3,6 +3,7 @@ import type { Context, Hono } from "hono";
 import { bump, headSeq, one } from "./db";
 import { readJson, requireDevice, requireInitialized, type Deps, type Device } from "./context";
 import { canWrite, clientDevices, touchVisibility } from "./access";
+import { renumber } from "./grants";
 import {
   ApiError,
   arr,
@@ -37,13 +38,11 @@ function requireVault(deps: Deps, vaultId: string): VaultRow {
   return v;
 }
 
-/** 检查设备能写这些变量，并返回变量库。 */
-function requireWritable(deps: Deps, d: Device, vaultId: string, names: string[]): VaultRow {
+/** 检查设备能写这个变量库，并返回变量库。 */
+function requireWritable(deps: Deps, d: Device, vaultId: string): VaultRow {
   const v = requireVault(deps, vaultId);
-  for (const name of names) {
-    if (!canWrite(deps.sql, d, vaultId, name, deps.now())) {
-      throw forbidden(`这台设备不能修改 ${name}：需要在管理设备上为它所在的环境授予读写权限。`);
-    }
+  if (!canWrite(deps.sql, d, vaultId, deps.now())) {
+    throw forbidden(`这台设备不能修改变量库“${v.name}”：需要在管理设备上授予读写权限并开启无人值守使用，或通过手机批准写入。`);
   }
   return v;
 }
@@ -132,6 +131,9 @@ export function vaultRoutes(app: Hono, deps: Deps) {
     }
     sql.transaction(() => {
       if (one(sql, `SELECT 1 FROM vaults WHERE id = ?`, vaultId)) throw conflict("变量库已存在。");
+      if (one(sql, `SELECT 1 FROM vaults WHERE lower(trim(name)) = lower(trim(?))`, name)) {
+        throw conflict("已经有同名的变量库了，请换一个名称。");
+      }
       const managers = sql.all<{ id: string }>(`SELECT id FROM devices WHERE kind = 'manager' AND status = 'active'`);
       const want = new Set([...managers.map((m) => m.id), "recovery"]);
       const got = new Set(envelopes.map((e) => e.recipient));
@@ -159,6 +161,9 @@ export function vaultRoutes(app: Hono, deps: Deps) {
     const v = requireVault(deps, id(c.req.param("id"), "变量库 ID"));
     const name = label((await readJson(c)).name, "变量库名");
     sql.transaction(() => {
+      if (one(sql, `SELECT 1 FROM vaults WHERE lower(trim(name)) = lower(trim(?)) AND id != ?`, name, v.id)) {
+        throw conflict("已经有同名的变量库了，请换一个名称。");
+      }
       sql.run(`UPDATE vaults SET name = ? WHERE id = ?`, name, v.id);
       bump(sql);
     });
@@ -166,12 +171,14 @@ export function vaultRoutes(app: Hono, deps: Deps) {
     return c.json({ ok: true });
   });
 
-  // 删除变量库：引用它的环境保留引用，标记为已失效（docs/protocol.md 3.2）。
+  // 删除变量库：同时删除其中的全部变量、封装和对它的全部授权（docs/protocol.md 3.2）。
   app.delete("/api/v1/vaults/:id", async (c) => {
     await requireDevice(c, deps, { manager: true });
     const v = requireVault(deps, id(c.req.param("id"), "变量库 ID"));
     sql.transaction(() => {
-      for (const t of ["variables", "envelopes"]) sql.run(`DELETE FROM ${t} WHERE vault_id = ?`, v.id);
+      const affected = sql.all<{ device_id: string }>(`SELECT DISTINCT device_id FROM grants WHERE vault_id = ?`, v.id);
+      for (const t of ["variables", "envelopes", "grants"]) sql.run(`DELETE FROM ${t} WHERE vault_id = ?`, v.id);
+      for (const a of affected) renumber(sql, a.device_id);
       sql.run(`DELETE FROM vaults WHERE id = ?`, v.id);
       touchVisibility(sql, clientDevices(sql), bump(sql));
     });
@@ -188,7 +195,7 @@ export function vaultRoutes(app: Hono, deps: Deps) {
     const value = bin(body.value, "变量值", undefined, MAX_VALUE_B64);
     const keyVersion = decimal(body.keyVersion, "密钥版本");
     const res = await idempotent(c, deps, d, text, () => {
-      const v = requireWritable(deps, d, vaultId, [name]);
+      const v = requireWritable(deps, d, vaultId);
       if (v.key_version !== keyVersion) throw conflict("变量库密钥已更新，请同步后重试。");
       const seq = bump(sql);
       writeVar(vaultId, name, value, keyVersion, seq, d.id);
@@ -220,7 +227,7 @@ export function vaultRoutes(app: Hono, deps: Deps) {
       names.add(n);
     }
     const res = await idempotent(c, deps, d, text, () => {
-      const v = requireWritable(deps, d, vaultId, [...names]);
+      const v = requireWritable(deps, d, vaultId);
       if (v.key_version !== keyVersion) throw conflict("变量库密钥已更新，请同步后重试。");
       const seq = bump(sql);
       for (const x of set) writeVar(vaultId, x.name, x.value, keyVersion, seq, d.id);
@@ -236,7 +243,7 @@ export function vaultRoutes(app: Hono, deps: Deps) {
     const vaultId = id(c.req.param("id"), "变量库 ID");
     const name = varName(c.req.param("name"));
     const res = await idempotent(c, deps, d, "", () => {
-      requireWritable(deps, d, vaultId, [name]);
+      requireWritable(deps, d, vaultId);
       const cur = one<{ deleted: number }>(sql, `SELECT deleted FROM variables WHERE vault_id = ? AND name = ?`, vaultId, name);
       if (!cur || cur.deleted) return { seq: headSeq(sql) };
       const seq = bump(sql);

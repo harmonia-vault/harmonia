@@ -11,13 +11,14 @@ import (
 	"github.com/coder/websocket"
 )
 
-// Event 是推送连接或等待连接上的一条消息。ID 是 authorization-ended 结束的授权；
-// Result 是批准读取请求时的结果。
+// Event 是推送连接或等待连接上的一条消息。ID 是 authorization-ended 结束的临时解锁；
+// VaultID 是 authorization-ended-vault 结束的变量库；Result 是批准读取请求时的结果。
 type Event struct {
-	Type   string          `json:"type"`
-	Seq    int64           `json:"seq"`
-	ID     string          `json:"id"`
-	Result *ApprovalResult `json:"result"`
+	Type    string          `json:"type"`
+	Seq     int64           `json:"seq"`
+	ID      string          `json:"id"`
+	VaultID string          `json:"vaultId"`
+	Result  *ApprovalResult `json:"result"`
 }
 
 // dialWS 建立带设备令牌的推送连接；握手遇到 401 时清掉缓存令牌并重新登录一次。

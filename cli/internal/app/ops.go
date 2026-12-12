@@ -31,8 +31,8 @@ func ValidateName(name string) error {
 	return nil
 }
 
-// Env 按完整 ID 或名称查找可访问的环境。
-func (a *App) Env(name string) (*api.Environment, error) {
+// Vault 按完整 ID 或名称查找可访问的变量库。
+func (a *App) Vault(name string) (*api.Vault, error) {
 	cache, err := a.Dir.Cache()
 	if err != nil {
 		return nil, err
@@ -61,7 +61,7 @@ type VarChange struct {
 // 写入一个变量的结果。
 const (
 	Written   = "written"   // 已写入，并且回读校验一致
-	Approved  = "approved"  // 已在手机上批准，由手机写入（没有开启本机解密的环境，电脑上无法回读）
+	Approved  = "approved"  // 已在手机上批准，由手机写入（没有开启本机解密的变量库，电脑上无法回读）
 	Unchanged = "unchanged" // 和现有的值、备注相同，跳过
 	Failed    = "failed"    // 失败，原因见 Err
 )
@@ -87,12 +87,10 @@ func digest(e hc.Entry) [2][32]byte {
 	return [2][32]byte{sha256.Sum256([]byte(e.Value)), sha256.Sum256([]byte(e.Note))}
 }
 
-// SetVariables 把变量写入云端。target 是环境或变量库（vaultOnly 时只认变量库）：写环境时用环境里的名字，
-// 写回它所在的变量库；新增变量必须指定变量库（设计文档 17.2）。先同步取得最新状态；skipSame 时跳过
-// 值和备注都没变的变量（导入时，重跑等于从断点继续）；其余按变量库分批写入。写入后再同步一次，
-// 从本机缓存解密回读，核对 SHA-256。返回每个变量的结果，按名称排序；回读前的同步失败时同时返回
-// *UnverifiedError。必须在线。
-func (a *App) SetVariables(ctx context.Context, target string, vaultOnly bool, changes map[string]VarChange, skipSame bool) ([]VarResult, error) {
+// SetVariables 把变量写入云端指定的变量库。先同步取得最新状态；skipSame 时跳过值和备注都没变的变量
+// （导入时，重跑等于从断点继续）；写入后再同步一次，开启本机解密时从本机缓存解密回读核对 SHA-256。
+// 返回每个变量的结果，按名称排序；回读前的同步失败时同时返回 *UnverifiedError。必须在线。
+func (a *App) SetVariables(ctx context.Context, target string, changes map[string]VarChange, skipSame bool) ([]VarResult, error) {
 	if err := a.Sync(ctx); err != nil {
 		return nil, err
 	}
@@ -100,14 +98,12 @@ func (a *App) SetVariables(ctx context.Context, target string, vaultOnly bool, c
 	if err != nil {
 		return nil, err
 	}
-	t, err := vault.ResolveTarget(cache, target, vaultOnly)
+	v, err := vault.Find(cache, target)
 	if err != nil {
 		return nil, err
 	}
-	if t.Env != nil {
-		if err := vault.CheckWritable(t.Env, nowMs()); err != nil {
-			return nil, err
-		}
+	if err := vault.CheckWritable(v, nowMs()); err != nil {
+		return nil, err
 	}
 	names := make([]string, 0, len(changes))
 	for n := range changes {
@@ -115,16 +111,20 @@ func (a *App) SetVariables(ctx context.Context, target string, vaultOnly bool, c
 	}
 	sort.Strings(names)
 	results := make([]VarResult, len(names))
-	type group struct {
-		key   []byte
-		kv    int
-		cur   map[string]hc.Entry
-		bad   []string
-		items []BatchItem
-		idx   []int
+	var key []byte
+	var kv int
+	var cur map[string]hc.Entry
+	var bad []string
+	if v.LocalDecrypt {
+		if key, kv, err = vault.VaultKey(cache, a.Keys, v.ID); err == nil {
+			cur, bad, err = vault.VaultEntries(cache, a.Keys, v.ID)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	groups := map[string]*group{}
-	dests := make([]vault.Dest, len(names))
+	var batchItems []BatchItem
+	var batchIdx []int
 	var remoteSet []approval.SetItem
 	var remoteIdx []int
 	for i, n := range names {
@@ -134,14 +134,9 @@ func (a *App) SetVariables(ctx context.Context, target string, vaultOnly bool, c
 			fail(err)
 			continue
 		}
-		d, err := vault.WriteDest(cache, t, n, nowMs())
-		if err != nil {
-			fail(err)
-			continue
-		}
-		dests[i] = d
-		if d.Remote() {
-			item, err := remoteChange(d, n, changes[n])
+		ch := changes[n]
+		if !v.LocalDecrypt {
+			item, err := remoteChange(v, n, ch)
 			if err != nil {
 				fail(err)
 				continue
@@ -150,22 +145,9 @@ func (a *App) SetVariables(ctx context.Context, target string, vaultOnly bool, c
 			remoteIdx = append(remoteIdx, i)
 			continue
 		}
-		g := groups[d.VaultID]
-		if g == nil {
-			g = &group{}
-			if g.key, g.kv, err = vault.VaultKey(cache, a.Keys, d.VaultID); err == nil {
-				g.cur, g.bad, err = vault.VaultEntries(cache, a.Keys, d.VaultID)
-			}
-			if err != nil {
-				fail(err)
-				continue
-			}
-			groups[d.VaultID] = g
-		}
-		ch := changes[n]
-		e, exists := g.cur[d.Source]
+		e, exists := cur[n]
 		if ch.Value == nil && !exists {
-			if slices.Contains(g.bad, d.Source) {
+			if slices.Contains(bad, n) {
 				fail(fmt.Errorf("变量 %s 无法解密，请同时给出它的值，重新写入", n))
 			} else {
 				fail(fmt.Errorf("变量 %s 不存在，请同时给出它的值", n))
@@ -190,25 +172,22 @@ func (a *App) SetVariables(ctx context.Context, target string, vaultOnly bool, c
 			results[i].Status = Unchanged
 			continue
 		}
-		g.items = append(g.items, BatchItem{Name: d.Source, Entry: e})
-		g.idx = append(g.idx, i)
+		batchItems = append(batchItems, BatchItem{Name: n, Entry: e})
+		batchIdx = append(batchIdx, i)
 	}
 	want := map[int]hc.Entry{}
-	for vaultID, g := range groups {
-		if len(g.items) == 0 {
-			continue
-		}
-		errs, err := WriteBatch(ctx, a.Client, vaultID, g.key, g.kv, g.items)
+	if len(batchItems) > 0 {
+		errs, err := WriteBatch(ctx, a.Client, v.ID, key, kv, batchItems)
 		if err != nil {
 			return nil, a.HandleRevoked(err)
 		}
-		for j, i := range g.idx {
+		for j, i := range batchIdx {
 			if errs[j] != nil {
 				results[i].Status, results[i].Err = Failed, fmt.Errorf("写入 %s 失败：%w", names[i], errs[j])
 				continue
 			}
 			results[i].Status = Written
-			want[i] = g.items[j].Entry
+			want[i] = batchItems[j].Entry
 		}
 	}
 	if len(remoteSet) > 0 {
@@ -233,18 +212,18 @@ func (a *App) SetVariables(ctx context.Context, target string, vaultOnly bool, c
 		}
 		return results, &UnverifiedError{err}
 	}
+	if len(want) == 0 {
+		return results, nil
+	}
 	if cache, err = a.Dir.Cache(); err != nil {
 		return results, &UnverifiedError{err}
 	}
-	got := map[string]map[string]hc.Entry{}
+	got, _, err := vault.VaultEntries(cache, a.Keys, v.ID)
+	if err != nil {
+		return results, &UnverifiedError{err}
+	}
 	for i, w := range want {
-		d := dests[i]
-		if got[d.VaultID] == nil {
-			if got[d.VaultID], _, err = vault.VaultEntries(cache, a.Keys, d.VaultID); err != nil {
-				return results, &UnverifiedError{err}
-			}
-		}
-		if g, ok := got[d.VaultID][d.Source]; !ok || digest(g) != digest(w) {
+		if g, ok := got[results[i].Name]; !ok || digest(g) != digest(w) {
 			results[i].Status = Failed
 			results[i].Err = fmt.Errorf("%s 已写入，但回读的内容和写入的不一致，可能另一台设备同时修改了它。运行 harmonia var list 查看", results[i].Name)
 		}
@@ -252,8 +231,8 @@ func (a *App) SetVariables(ctx context.Context, target string, vaultOnly bool, c
 	return results, nil
 }
 
-// DeleteVariable 删除变量：target 是环境（用环境里的名字）或变量库（用原名），从变量库里删除原变量。
-func (a *App) DeleteVariable(ctx context.Context, target, name string, vaultOnly bool) error {
+// DeleteVariable 从变量库删除指定变量。
+func (a *App) DeleteVariable(ctx context.Context, target, name string) error {
 	if err := a.Sync(ctx); err != nil {
 		return err
 	}
@@ -261,25 +240,21 @@ func (a *App) DeleteVariable(ctx context.Context, target, name string, vaultOnly
 	if err != nil {
 		return err
 	}
-	t, err := vault.ResolveTarget(cache, target, vaultOnly)
+	v, err := vault.Find(cache, target)
 	if err != nil {
 		return err
 	}
-	if t.Env != nil && !vault.HasItem(t.Env, name) {
-		return fmt.Errorf("环境“%s”里没有 %s，运行 harmonia var list --env %s 查看", t.Env.Name, name, t.Env.Name)
-	}
-	d, err := vault.WriteDest(cache, t, name, nowMs())
-	if err != nil {
+	if err := vault.CheckWritable(v, nowMs()); err != nil {
 		return err
 	}
-	if d.Remote() {
-		if d.Name == "" {
-			return fmt.Errorf("这台设备的环境里看不到变量库“%s”的 %s，无法删除", t.VaultName, name)
-		}
-		if err := a.writeRemote(ctx, cache, nil, []api.ApprovalItem{d.ApprovalItem()}); err != nil {
+	if !vault.HasVar(v, name) {
+		return fmt.Errorf("变量库“%s”里没有 %s，运行 harmonia var list --vault %s 查看", v.Name, name, v.Name)
+	}
+	if !v.LocalDecrypt {
+		if err := a.writeRemote(ctx, cache, nil, []api.ApprovalItem{{VaultID: v.ID, Name: name}}); err != nil {
 			return err
 		}
-	} else if err := a.Client.DeleteVariable(ctx, d.VaultID, d.Source, hc.NewID()); err != nil {
+	} else if err := a.Client.DeleteVariable(ctx, v.ID, name, hc.NewID()); err != nil {
 		return a.HandleRevoked(err)
 	}
 	return a.Sync(ctx)
@@ -287,77 +262,77 @@ func (a *App) DeleteVariable(ctx context.Context, target, name string, vaultOnly
 
 // Activate、Deactivate 与 Order 修改本机的激活状态和顺序：先同步取得最新授权，
 // 提交到服务端（需要联网），再同步一次让 env.sh 生效。
-func (a *App) Activate(ctx context.Context, nameOrID string) (*api.Environment, error) {
+func (a *App) Activate(ctx context.Context, nameOrID string) (*api.Vault, error) {
 	return a.setActive(ctx, nameOrID, true)
 }
 
-func (a *App) Deactivate(ctx context.Context, nameOrID string) (*api.Environment, error) {
+func (a *App) Deactivate(ctx context.Context, nameOrID string) (*api.Vault, error) {
 	return a.setActive(ctx, nameOrID, false)
 }
 
-func (a *App) setActive(ctx context.Context, nameOrID string, active bool) (*api.Environment, error) {
+func (a *App) setActive(ctx context.Context, nameOrID string, active bool) (*api.Vault, error) {
 	if err := a.Sync(ctx); err != nil {
 		return nil, err
 	}
-	env, err := a.Env(nameOrID)
+	v, err := a.Vault(nameOrID)
 	if err != nil {
 		return nil, err
 	}
-	return env, a.submitActivation(ctx, func(envs []api.Environment) []api.Environment {
-		for i := range envs {
-			if envs[i].ID == env.ID {
-				envs[i].Active = active
+	return v, a.submitActivation(ctx, func(vaults []api.Vault) []api.Vault {
+		for i := range vaults {
+			if vaults[i].ID == v.ID {
+				vaults[i].Active = active
 			}
 		}
-		return envs
+		return vaults
 	})
 }
 
-// Order 把给定的环境按顺序移到最前面，其余环境保持原有顺序。
+// Order 把给定的变量库按顺序移到最前面，其余变量库保持原有顺序。
 func (a *App) Order(ctx context.Context, namesOrIDs []string) error {
 	if err := a.Sync(ctx); err != nil {
 		return err
 	}
-	first := make([]*api.Environment, 0, len(namesOrIDs))
+	first := make([]*api.Vault, 0, len(namesOrIDs))
 	seen := map[string]bool{}
 	for _, n := range namesOrIDs {
-		env, err := a.Env(n)
+		v, err := a.Vault(n)
 		if err != nil {
 			return err
 		}
-		if seen[env.ID] {
-			return fmt.Errorf("环境“%s”重复出现", env.Name)
+		if seen[v.ID] {
+			return fmt.Errorf("变量库“%s”重复出现", v.Name)
 		}
-		seen[env.ID] = true
-		first = append(first, env)
+		seen[v.ID] = true
+		first = append(first, v)
 	}
-	return a.submitActivation(ctx, func(envs []api.Environment) []api.Environment {
-		out := make([]api.Environment, 0, len(envs))
+	return a.submitActivation(ctx, func(vaults []api.Vault) []api.Vault {
+		out := make([]api.Vault, 0, len(vaults))
 		for _, f := range first {
-			for _, e := range envs {
-				if e.ID == f.ID {
-					out = append(out, e)
+			for _, v := range vaults {
+				if v.ID == f.ID {
+					out = append(out, v)
 				}
 			}
 		}
-		for _, e := range envs {
-			if !seen[e.ID] {
-				out = append(out, e)
+		for _, v := range vaults {
+			if !seen[v.ID] {
+				out = append(out, v)
 			}
 		}
 		return out
 	})
 }
 
-func (a *App) submitActivation(ctx context.Context, change func([]api.Environment) []api.Environment) error {
+func (a *App) submitActivation(ctx context.Context, change func([]api.Vault) []api.Vault) error {
 	cache, err := a.Dir.Cache()
 	if err != nil {
 		return err
 	}
-	envs := change(vault.Ordered(cache))
-	items := make([]api.ActivationItem, len(envs))
-	for i, e := range envs {
-		items[i] = api.ActivationItem{EnvID: e.ID, Active: e.Active}
+	vaults := change(vault.Ordered(cache))
+	items := make([]api.ActivationItem, len(vaults))
+	for i, v := range vaults {
+		items[i] = api.ActivationItem{VaultID: v.ID, Active: v.Active}
 	}
 	if err := a.Client.SetActivation(ctx, items); err != nil {
 		return a.HandleRevoked(err)
@@ -366,14 +341,14 @@ func (a *App) submitActivation(ctx context.Context, change func([]api.Environmen
 }
 
 // SetOverride 为已存在的云端变量设置仅本机生效的值；value=nil 表示移除。
-// 已无法访问的环境留下的覆盖值在同步时自动删除（pruneOverridesLocked）。
-func (a *App) SetOverride(envName, name string, value *string) (*api.Environment, error) {
-	env, err := a.Env(envName)
+// 已无法访问的变量库留下的覆盖值在同步时自动删除（pruneOverridesLocked）。
+func (a *App) SetOverride(vaultName, name string, value *string) (*api.Vault, error) {
+	v, err := a.Vault(vaultName)
 	if err != nil {
 		return nil, err
 	}
-	if !vault.HasItem(env, name) && value != nil {
-		return nil, fmt.Errorf("环境“%s”中没有变量 %s。本机覆盖只能用于云端已有的变量", env.Name, name)
+	if !vault.HasVar(v, name) && value != nil {
+		return nil, fmt.Errorf("变量库“%s”中没有变量 %s。本机覆盖只能用于云端已有的变量", v.Name, name)
 	}
 	unlock, err := a.Dir.Lock()
 	if err != nil {
@@ -382,15 +357,15 @@ func (a *App) SetOverride(envName, name string, value *string) (*api.Environment
 	ov, err := a.Dir.Overrides()
 	if err == nil {
 		if value == nil {
-			delete(ov[env.ID], name)
-			if len(ov[env.ID]) == 0 {
-				delete(ov, env.ID)
+			delete(ov[v.ID], name)
+			if len(ov[v.ID]) == 0 {
+				delete(ov, v.ID)
 			}
 		} else {
-			if ov[env.ID] == nil {
-				ov[env.ID] = map[string]string{}
+			if ov[v.ID] == nil {
+				ov[v.ID] = map[string]string{}
 			}
-			ov[env.ID][name] = *value
+			ov[v.ID][name] = *value
 		}
 		err = a.Dir.SaveOverrides(ov)
 	}
@@ -399,7 +374,7 @@ func (a *App) SetOverride(envName, name string, value *string) (*api.Environment
 		return nil, err
 	}
 	_, err = a.RefreshEnvFile()
-	return env, err
+	return v, err
 }
 
 // ImportCandidates 返回当前进程环境中可以导入的变量（排除系统与 shell 自带的变量）。

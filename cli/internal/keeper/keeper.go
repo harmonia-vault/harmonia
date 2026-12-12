@@ -95,7 +95,13 @@ func List(dir string) ([]Auth, error) {
 	return res.Auths, nil
 }
 
-// Lock 结束保管进程持有的全部授权（保管进程随即退出），返回结束的授权 ID。
+// Running 判断保管进程当前是否在运行。
+func Running(dir string) bool {
+	_, err := call(dir, request{Op: "list"})
+	return err == nil
+}
+
+// Lock 结束保管进程持有的全部临时解锁（保管进程随即退出），返回结束的记录 ID。
 func Lock(dir string) ([]string, error) {
 	res, err := call(dir, request{Op: "lock"})
 	if errors.Is(err, errNotRunning) {
@@ -267,10 +273,9 @@ func (k *keeper) tick(ctx context.Context) {
 	}
 }
 
-// reconcileRemote 核对本机持有的授权是否仍在服务端生效（断网期间推送丢失时清理已结束授权）。
+// reconcileRemote 核对本机持有的临时解锁是否仍在服务端生效（断网期间推送丢失时清理已结束记录）。
 func (k *keeper) reconcileRemote(ctx context.Context) error {
-	before := k.store.IDs()
-	if len(before) == 0 {
+	if k.store.Empty() {
 		return nil
 	}
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -279,19 +284,11 @@ func (k *keeper) reconcileRemote(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	active := make(map[string]bool, len(list))
-	for _, a := range list {
-		active[a.ID] = true
-	}
-	for _, id := range before {
-		if !active[id] {
-			k.store.End(id)
-		}
-	}
+	k.store.SyncRemote(list)
 	return nil
 }
 
-// listen 保持推送连接：手机上结束授权、授权因变量或环境变化结束时丢掉它；设备被撤销时丢掉全部并退出。
+// listen 保持推送连接：手机上结束临时解锁、变量修改导致失效时丢掉对应缓存；设备被撤销时丢掉全部并退出。
 func (k *keeper) listen(ctx context.Context) {
 	for attempt := 0; ctx.Err() == nil; attempt++ {
 		if attempt > 0 {
@@ -302,8 +299,14 @@ func (k *keeper) listen(ctx context.Context) {
 			}
 		}
 		err := k.hooks.Listen(ctx, func(ev api.Event) {
-			if ev.Type == "authorization-ended" {
+			switch ev.Type {
+			case "authorization-ended":
 				k.store.End(ev.ID)
+			case "authorization-ended-vault":
+				k.store.EndVault(ev.VaultID)
+			case "authorization-ended-all":
+				k.store.EndAll()
+				k.stop()
 			}
 		})
 		if errors.Is(err, api.ErrRevoked) {

@@ -13,8 +13,8 @@ func TestExecEnvReplacesExisting(t *testing.T) {
 	}
 }
 
-func TestExecEnvDropsOtherEnvironments(t *testing.T) {
-	// 开启了 Shell 集成的终端里已有两个环境的变量，--env 只选了第一个。
+func TestExecEnvDropsOtherVaults(t *testing.T) {
+	// 开启了 Shell 集成的终端里已有两个变量库的变量，--vault 只选了第一个。
 	environ := []string{"PATH=/env-b/bin", "OPENAI_API_KEY=sk-a", "DB_URL=postgres://b", "MINE=1", "TOKEN=my-own"}
 	known := map[string]map[string]bool{
 		"OPENAI_API_KEY": {"sk-a": true},

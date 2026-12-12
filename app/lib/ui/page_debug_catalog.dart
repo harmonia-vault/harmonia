@@ -6,25 +6,22 @@ import 'package:flutter/material.dart';
 import '../app/controller.dart';
 import '../app/debug_session.dart';
 import '../app/updater.dart';
-import '../core/update_info.dart';
+import '../core/approval_choice.dart';
 import '../core/crypto.dart';
 import '../core/debug_account.dart';
 import '../core/debug_approvals.dart';
 import '../core/debug_push.dart';
-import '../core/debug_vault.dart' show debugEnvironmentId;
+import '../core/debug_vault.dart' show debugVaultId;
+import '../core/update_info.dart';
 import '../core/vault.dart' show ApprovalRequest, AuthorizationInfo, scopeAll, scopeTerminal;
 import 'about.dart';
 import 'ai_prompt.dart';
 import 'approval.dart';
 import 'auth_pages.dart';
 import 'device_grants.dart';
+import 'device_review.dart';
 import 'device_shell_debug.dart';
 import 'devices.dart';
-import 'device_review.dart';
-import 'env_editor.dart';
-import 'env_page.dart';
-import 'env_var_sheet.dart';
-import 'environments.dart';
 import 'feedback_debug.dart';
 import 'fold_preview.dart';
 import 'glass.dart';
@@ -39,11 +36,12 @@ import 'recovery_actions.dart';
 import 'recovery_pages.dart';
 import 'scanner.dart';
 import 'settings.dart';
-import 'widgets.dart';
+import 'temp_unlocks.dart';
 import 'theme.dart';
 import 'variable_edit.dart';
 import 'vaults.dart';
 import 'vaults_tab.dart';
+import 'widgets.dart';
 
 class DebugPageEntry {
   const DebugPageEntry(this.name, this.page, {this.stage = Stage.home, this.prepare, this.followStage = true});
@@ -63,31 +61,24 @@ Map<String, List<DebugPageEntry>> debugPages() => {
       (s) => s.vault.paired ? HomePage(c: s.c) : SignInPage(c: s.c),
       followStage: false,
     ),
-    DebugPageEntry('设置总览：左栏默认选中、点击回到总览与开合保持', (s) => FoldPreviewPage(c: s.c, initialTab: 3), followStage: false),
+    DebugPageEntry('设置总览：左栏默认选中、点击回到总览与开合保持', (s) => FoldPreviewPage(c: s.c, initialTab: 2), followStage: false),
     DebugPageEntry('编辑页面：单栏整页、双栏详情区、开合保留草稿', (s) => FoldPreviewPage(c: s.c, initialPose: 2), followStage: false),
     DebugPageEntry('内屏竖向：正文与输入框避开顶部模糊', (s) => FoldPreviewPage(c: s.c, initialPose: 1), followStage: false),
     DebugPageEntry('外屏横向：库内导航收起、操作溢出与菜单开合', (s) => FoldPreviewPage(c: s.c, initialPose: 3), followStage: false),
     DebugPageEntry('内屏横向：统一侧栏、正文对齐、默认添加按钮与菜单边界', (s) => FoldPreviewPage(c: s.c), followStage: false),
-    DebugPageEntry('首页、底栏交互动效与系统间距', (s) => s.vault.paired ? HomePage(c: s.c) : SignInPage(c: s.c)),
+    DebugPageEntry('首页、三栏底栏交互动效与系统间距', (s) => s.vault.paired ? HomePage(c: s.c) : SignInPage(c: s.c)),
     DebugPageEntry('玻璃透明度与折射对照', (s) => GlassDebugPage(c: s.c)),
     DebugPageEntry('通知：库内显隐与下载进度', (_) => const FeedbackDebugPage()),
     DebugPageEntry('普通手机：同栏大标题、顶部磨砂、滚动收起与弹窗保持', (s) => HomePage(c: s.c), prepare: (s) => s.prepareLongVaultList()),
     DebugPageEntry('变量库列表、新建按钮与行尾间距', (s) => VaultsTab(c: s.c)),
-    DebugPageEntry('环境列表、新建按钮与行尾间距', (s) => EnvironmentsTab(c: s.c)),
     DebugPageEntry('设备列表、添加设备菜单与行尾间距', (s) => s.vault.paired ? DevicesTab(c: s.c) : SignInPage(c: s.c)),
     DebugPageEntry('设置、白色滑块与输入弹窗', (s) => s.vault.paired ? SettingsTab(c: s.c) : SignInPage(c: s.c)),
     DebugPageEntry('关于、连点版本号与开源许可', (s) => AboutPage(c: s.c)),
-    DebugPageEntry('环境详情：来自哪个变量库、可访问的电脑、复制环境 ID 与菜单', (s) => _environment(s)),
-    DebugPageEntry('环境详情：完整环境 ID、模拟复制与空变量', (s) => _environment(s, envId: debugEnvironmentId)),
-    DebugPageEntry('环境详情：同名变量被遮住、引用的变量库已删除', (s) => _environment(s, problems: true)),
-    DebugPageEntry('环境变量面板：选中的变量（已改名），可以改名、移除、编辑值和备注', (s) => _envVariable(s, 'debug-env-2', 'LLM_KEY')),
-    DebugPageEntry('环境变量面板：来自“全部变量”，不能单独移除的提示', (s) => _envVariable(s, 'debug-env-1', null)),
-    DebugPageEntry('新建环境：添加变量库、勾选与改名、实时预览', (s) => EnvEditorPage(c: s.c)),
-    DebugPageEntry('编辑引用：顶部间距、选择变量、重名时不能保存', (s) {
-      final id = _problemEnv(s);
-      return id == null ? _none('环境') : EnvEditorPage(c: s.c, envId: id);
-    }),
-    DebugPageEntry('变量库详情、用到它的环境、变量库 ID 与菜单', (s) => _vault(s, (id) => VaultPage(c: s.c, vaultId: id))),
+    DebugPageEntry('变量库详情：变量、可访问电脑、变量库 ID 与菜单', (s) => _vault(s, (id) => VaultPage(c: s.c, vaultId: id))),
+    DebugPageEntry(
+      '变量库详情：完整变量库 ID、模拟复制与空变量',
+      (s) => s.vault.vaultName(debugVaultId) == null ? _none('变量库') : VaultPage(c: s.c, vaultId: debugVaultId),
+    ),
     DebugPageEntry('添加变量', (s) => _vault(s, (id) => VariableEditPage(c: s.c, vaultId: id))),
     DebugPageEntry(
       '编辑变量',
@@ -97,23 +88,23 @@ Map<String, List<DebugPageEntry>> debugPages() => {
       '无法解密的变量（删除或重新填写）',
       (s) => _vault(s, (id) => VariableEditPage(c: s.c, vaultId: id, name: s.vault.brokenVariables(id).firstOrNull)),
     ),
-    DebugPageEntry('设备详情：已授权的环境、无人值守标记、激活开关与拖动排序', (s) => _devicePage(s, 'debug-computer')),
+    DebugPageEntry('设备详情：已授权的变量库、无人值守标记、激活开关与拖动排序', (s) => _devicePage(s, 'debug-computer')),
     DebugPageEntry(
-      '环境授权底部弹层：需手机批准，“高级”默认收起；展开后开启无人值守的确认与期限',
+      '变量库授权底部弹层：需手机批准，“高级”默认收起；展开后开启无人值守的确认与期限',
       (s) => DebugOverlay(
         background: _devicePage(s, 'debug-computer'),
-        show: (c) => editDeviceGrant(c, s.c, 'debug-computer', 'debug-env-4'),
+        show: (c) => editDeviceGrant(c, s.c, 'debug-computer', 'debug-vault-4'),
       ),
     ),
     DebugPageEntry(
-      '环境授权底部弹层：已开启无人值守，“高级”默认展开、期限与取消授权',
+      '变量库授权底部弹层：已开启无人值守，“高级”默认展开、期限与取消授权',
       (s) => DebugOverlay(
         background: _devicePage(s, 'debug-computer'),
-        show: (c) => editDeviceGrant(c, s.c, 'debug-computer', 'debug-env-1'),
+        show: (c) => editDeviceGrant(c, s.c, 'debug-computer', 'debug-vault-1'),
       ),
     ),
     DebugPageEntry(
-      '添加环境：只列还没授权的，默认只读、需手机批准',
+      '添加变量库：只列还没授权的，默认只读、需手机批准',
       (s) => DebugOverlay(
         background: _devicePage(s, 'debug-computer'),
         show: (c) => addDeviceGrant(c, s.c, 'debug-computer'),
@@ -127,7 +118,7 @@ Map<String, List<DebugPageEntry>> debugPages() => {
     DebugPageEntry('生成配对码与剩余时间', (s) => DebugOverlay(show: (c) => showPairingCode(c, s.c))),
     DebugPageEntry('复制 AI 安装提示词（仅服务器或含邮箱和配对码）', (s) => DebugOverlay(show: (c) => showAiPrompt(c, s.c))),
     DebugPageEntry(
-      '批准与拒绝设备（用配对码发起，添加环境并设置授权）',
+      '批准与拒绝设备（用配对码发起，添加变量库并设置授权）',
       (s) => s.vault.requests.isEmpty
           ? const Center(child: Text('当前没有待批准请求，请重置示例。'))
           : ReviewPairingPage(c: s.c, request: s.vault.requests.first, scanned: false),
@@ -139,15 +130,22 @@ Map<String, List<DebugPageEntry>> debugPages() => {
         s.c.approvals = await s.vault.pendingApprovals();
       },
     ),
-    DebugPageEntry('批准使用变量：居中放大的请求码、命令、按环境列出、多久内不再询问与范围', (s) => _approval(s, debugApproval())),
+    DebugPageEntry('批准使用变量：居中放大的请求码、命令、按变量库列出与整库临时解锁勾选', (s) => _approval(s, debugApproval()), prepare: (s) async {
+      await s.c.rememberApprovalChoice('debug-mac', ApprovalChoice(ApprovalDuration.of(120), scopeTerminal));
+    }),
     DebugPageEntry('批准使用变量：Windows 电脑只能授权给所有程序', (s) => _approval(s, debugApproval(deviceId: 'debug-computer'))),
     DebugPageEntry('批准写入变量：新增和删除、值默认遮住', (s) => _approval(s, debugApproval(write: true))),
     DebugPageEntry('批准请求已失效（电脑已取消或超时）', (s) => _approval(s, debugApproval(), expire: true)),
-    DebugPageEntry('设备详情：正在生效的授权、信息层级与结束', (s) => _devicePage(s, 'debug-mac')),
+    DebugPageEntry('设备详情：临时解锁摘要卡片与一键全部锁定', (s) => _devicePage(s, 'debug-mac')),
     DebugPageEntry(
-      '设备详情：长变量名、多环境授权与窄屏换行',
-      (s) => _devicePage(s, 'debug-mac'),
+      '二级页面：临时解锁（按库分组、默认折叠、展开变量、按库与全部锁定）',
+      (s) => TempUnlocksPage(c: s.c, deviceId: 'debug-mac'),
+    ),
+    DebugPageEntry(
+      '二级页面：临时解锁（长变量名、多终端与多库窄屏换行）',
+      (s) => TempUnlocksPage(c: s.c, deviceId: 'debug-mac'),
       prepare: (s) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
         s.vault.auths
           ..clear()
           ..addAll([
@@ -155,20 +153,27 @@ Map<String, List<DebugPageEntry>> debugPages() => {
               'id': 'debug-auth-long',
               'deviceId': 'debug-mac',
               'scope': scopeAll,
+              'context': 'my-long-project-name · python3',
               'expiresAt': 0,
+              'createdAt': now - 3 * 60000,
               'items': [
-                {'environmentId': 'debug-env-2', 'name': 'EXAMPLE_AUTOMATION_ACCESS_KEY_SECRET'},
+                {'vaultId': 'debug-vault-2', 'name': 'EXAMPLE_AUTOMATION_ACCESS_KEY_SECRET'},
+                {'vaultId': 'debug-vault-2', 'name': 'OPENAI_API_KEY'},
+                {'vaultId': 'debug-vault-2', 'name': 'ANTHROPIC_API_KEY'},
+                {'vaultId': 'debug-vault-2', 'name': 'DEEPSEEK_API_KEY'},
               ],
             }),
             AuthorizationInfo({
               'id': 'debug-auth-multiple',
               'deviceId': 'debug-mac',
               'scope': scopeTerminal,
-              'expiresAt': DateTime.now().add(const Duration(minutes: 90)).millisecondsSinceEpoch,
+              'context': 'billing · npm',
+              'expiresAt': now + 90 * 60000,
+              'createdAt': now - 15 * 60000,
               'items': [
-                {'environmentId': 'debug-env-2', 'name': 'LLM_KEY'},
-                {'environmentId': 'debug-env-2', 'name': 'MODEL'},
-                {'environmentId': 'debug-env-3', 'name': 'OLD_SERVICE_URL'},
+                {'vaultId': 'debug-vault-2', 'name': 'MODEL'},
+                {'vaultId': 'debug-vault-3', 'name': 'OLD_SERVICE_URL'},
+                {'vaultId': 'debug-vault-3', 'name': 'STRIPE_KEY'},
               ],
             }),
           ]);
@@ -331,10 +336,10 @@ Map<String, List<DebugPageEntry>> debugPages() => {
       '危险操作确认',
       (s) => DebugOverlay(
         show: (c) async {
-          final ok = await confirmDialog(c, title: '删除示例环境？', body: '第一个示例环境及其中的变量将被删除。', ok: '删除', danger: true);
-          if (ok && c.mounted && s.vault.environments.isNotEmpty) {
-            final id = s.vault.environments.first.id;
-            await runBusy(c, () => s.c.guard(() => s.vault.deleteEnvironment(id)), done: '已删除示例环境');
+          final ok = await confirmDialog(c, title: '删除示例变量库？', body: '第一个示例变量库及其中的变量将被删除。', ok: '删除变量库', danger: true);
+          if (ok && c.mounted && s.vault.vaults.isNotEmpty) {
+            final id = s.vault.vaults.first.id;
+            await runBusy(c, () => s.c.guard(() => s.vault.deleteVault(id)), done: '已删除示例变量库');
           }
         },
       ),
@@ -370,28 +375,6 @@ Widget _approval(DebugSession s, ApprovalRequest a, {bool expire = false}) {
 }
 
 Widget _none(String what) => Center(child: Text('当前没有示例$what，请重置示例或先在首页创建。'));
-
-/// 有同名被遮住或引用失效的示例环境。
-String? _problemEnv(DebugSession s) =>
-    s.vault.environments.where((e) => envProblems(s.c, e.id).isNotEmpty).firstOrNull?.id;
-
-Widget _environment(DebugSession s, {bool problems = false, String? envId}) {
-  final id = problems
-      ? _problemEnv(s)
-      : s.vault.environments.where((e) => envId == null || e.id == envId).firstOrNull?.id;
-  return id == null ? _none('环境') : EnvironmentPage(c: s.c, envId: id);
-}
-
-/// 环境详情页上打开变量面板；[name] 为 null 时取第一个变量。
-Widget _envVariable(DebugSession s, String envId, String? name) {
-  final env = s.vault.environments.where((e) => e.id == envId).firstOrNull;
-  final item = env?.items.where((i) => name == null || i.name == name).firstOrNull;
-  if (env == null || item == null) return _none('环境');
-  return DebugOverlay(
-    background: EnvironmentPage(c: s.c, envId: envId),
-    show: (c) => showEnvVariableSheet(c, c: s.c, envId: envId, item: item, entry: s.vault.envEntries(envId)[item.name]),
-  );
-}
 
 Widget _vault(DebugSession s, Widget Function(String id) page) {
   final id = s.vault.vaults.firstOrNull?.id;

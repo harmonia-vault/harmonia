@@ -6,6 +6,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,19 +18,18 @@ import (
 	"github.com/harmonia-vault/harmonia/cli/internal/state"
 )
 
-// vaultServer 是一个有状态的模拟服务器：变量库 E（名称“共享”）和引用它全部变量的环境 ENV（名称 dev），
+// vaultServer 是一个有状态的模拟服务器：变量库 E（名称“dev”），
 // 按批量写入接口保存变量，同步时全部返回。
 type vaultServer struct {
 	mu           sync.Mutex
 	name         string
-	envs         []api.Environment
-	rename       map[string]string // 变量库里的原名 → 环境里的名字
-	locked       bool              // 为 true 时环境没有“全部变量”的引用，不能新增变量
+	vaults       []api.Vault
 	envKey       []byte
 	sealed       api.Envelope
 	vars         map[string]string // 变量名 → 密文
 	seq          int64
 	batches      int
+	endedAll     int
 	shellEnabled bool
 	shellState   *api.ShellState
 	// tamper 不为 nil 时，批量写入后由它改写保存的密文（模拟别的设备同时修改）。
@@ -45,33 +46,32 @@ func (s *vaultServer) handler(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"token":"t","expiresAt":4102444800000}`))
 	case r.URL.Path == "/api/v1/sync":
 		vars := []api.Variable{}
-		var items []api.EnvItem
+		names := []string{}
 		for _, n := range slices.Sorted(maps.Keys(s.vars)) {
 			vars = append(vars, api.Variable{VaultID: "E", Name: n, Value: s.vars[n], KeyVersion: "1"})
-			name := n
-			if s.rename[n] != "" {
-				name = s.rename[n]
-			}
-			items = append(items, api.EnvItem{Name: name, VaultID: "E", Source: n})
+			names = append(names, n)
 		}
 		envelopes := []api.Envelope{}
-		envs := slices.Clone(s.envs)
-		for i := range envs {
-			envs[i].Items = items
-			if !s.locked {
-				envs[i].CreateVaults = []string{"E"}
+		vaults := slices.Clone(s.vaults)
+		for i := range vaults {
+			if vaults[i].ID == "E" {
+				vaults[i].Names = names
+			}
+			if vaults[i].LocalDecrypt && vaults[i].ID == "E" {
+				envelopes = append(envelopes, s.sealed)
 			}
 		}
-		if len(s.envs) > 0 {
-			envelopes = append(envelopes, s.sealed)
-		}
 		json.NewEncoder(w).Encode(map[string]any{
-			"seq":          s.seq,
-			"full":         true,
-			"self":         map[string]any{"id": "D", "kind": "client", "name": s.name, "shellEnabled": s.shellEnabled, "shellState": s.shellState},
-			"environments": envs, "envelopes": envelopes, "variables": vars,
-			"vaultNames": []api.VaultName{{ID: "E", Name: "共享"}}, "vaults": []api.Vault{{ID: "E", KeyVersion: "1"}},
+			"seq":       s.seq,
+			"full":      true,
+			"self":      map[string]any{"id": "D", "kind": "client", "name": s.name, "shellEnabled": s.shellEnabled, "shellState": s.shellState},
+			"vaults":    vaults,
+			"envelopes": envelopes,
+			"variables": vars,
 		})
+	case r.URL.Path == "/api/v1/authorizations/end-all" && r.Method == "POST":
+		s.endedAll++
+		w.Write([]byte(`{"ok":true}`))
 	case r.URL.Path == "/api/v1/devices/self/shell-state":
 		var result api.ShellState
 		json.NewDecoder(r.Body).Decode(&result)
@@ -113,7 +113,7 @@ func (s *vaultServer) handler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// fakeDevice 造一台已接入的设备和模拟服务器；服务器上已有环境 dev，其中 A=旧值（备注“旧备注”）。
+// fakeDevice 造一台已接入的设备和模拟服务器；服务器上已有变量库 dev，其中 A=旧值（备注“旧备注”）。
 func fakeDevice(t *testing.T, name string) (*state.Dir, *vaultServer) {
 	t.Helper()
 	t.Setenv("HARMONIA_HOME", t.TempDir())
@@ -125,7 +125,7 @@ func fakeDevice(t *testing.T, name string) (*state.Dir, *vaultServer) {
 	ct, _ := hc.EncryptVar(envKey, "E", 1, "A", hc.Entry{Value: "旧值", Note: "旧备注"})
 	fs := &vaultServer{
 		name:   name,
-		envs:   []api.Environment{{ID: "ENV", Name: "dev", Role: "rw", Active: true, LocalDecrypt: true}},
+		vaults: []api.Vault{{ID: "E", Name: "dev", KeyVersion: "1", Role: "rw", Active: true, LocalDecrypt: true}},
 		envKey: envKey,
 		sealed: api.Envelope{VaultID: "E", KeyVersion: "1", Sealed: hc.B64(sealed), Sig: hc.B64(root.Sign(hc.EnvelopeMsg("E", 1, "D", sealed)))},
 		vars:   map[string]string{"A": ct},
@@ -160,7 +160,7 @@ func (s *vaultServer) entry(t *testing.T, name string) hc.Entry {
 
 func set1(t *testing.T, a *App, name string, ch VarChange) VarResult {
 	t.Helper()
-	res, err := a.SetVariables(context.Background(), "dev", false, map[string]VarChange{name: ch}, false)
+	res, err := a.SetVariables(context.Background(), "dev", map[string]VarChange{name: ch}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestImportSkipsUnchangedAndBatches(t *testing.T) {
 	for n, v := range vals {
 		changes[n] = VarChange{Value: &v}
 	}
-	res, err := a.SetVariables(context.Background(), "共享", true, changes, true)
+	res, err := a.SetVariables(context.Background(), "dev", changes, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestImportSkipsUnchangedAndBatches(t *testing.T) {
 	}
 	// 重跑：全部未变化，不再写入。
 	delete(changes, "1BAD")
-	res, err = a.SetVariables(context.Background(), "共享", true, changes, true)
+	res, err = a.SetVariables(context.Background(), "dev", changes, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestSetVariablesReadbackMismatch(t *testing.T) {
 	}
 }
 
-// 写入后检查不带 --env 的 exec 是否真能拿到这个值。
+// 写入后检查不带 --vault 的 exec 是否真能拿到这个值。
 func TestShadowing(t *testing.T) {
 	d, _ := fakeDevice(t, "电脑")
 	a, err := Load(true)
@@ -276,18 +276,18 @@ func TestShadowing(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache, _ := d.Cache()
-	prod := api.Environment{ID: "F", Name: "prod", Role: "rw", Active: true, Position: -1, Items: []api.EnvItem{{Name: "A", VaultID: "V2", Source: "A"}}}
-	cache.Environments = append([]api.Environment{prod}, cache.Environments...)
+	prod := api.Vault{ID: "F", Name: "prod", KeyVersion: "1", Role: "rw", Active: true, Position: -1, Names: []string{"A"}}
+	cache.Vaults = append([]api.Vault{prod}, cache.Vaults...)
 	d.SaveCache(cache)
-	d.SaveOverrides(state.Overrides{"ENV": {"A": "本机"}})
-	notes, err := a.Shadowing("dev", "A", false)
+	d.SaveOverrides(state.Overrides{"E": {"A": "本机"}})
+	notes, err := a.Shadowing("dev", "A")
 	if err != nil || len(notes) != 2 || !strings.Contains(notes[0], "覆盖") || !strings.Contains(notes[1], "prod") {
 		t.Fatalf("提示不对：%q %v", notes, err)
 	}
-	cache.Environments[1].Active = false
+	cache.Vaults[1].Active = false
 	d.SaveCache(cache)
-	if notes, _ := a.Shadowing("dev", "A", false); len(notes) != 1 || !strings.Contains(notes[0], "没有启用") {
-		t.Fatalf("环境未启用时应当提示：%q", notes)
+	if notes, _ := a.Shadowing("dev", "A"); len(notes) != 1 || !strings.Contains(notes[0], "没有启用") {
+		t.Fatalf("变量库未启用时应当提示：%q", notes)
 	}
 }
 
@@ -310,48 +310,65 @@ func TestSyncPicksUpNewDeviceName(t *testing.T) {
 	}
 }
 
-// 两层结构下的写入（设计文档 17.2）：通过环境用改名后的名字修改，写回变量库里的原变量；
-// 新增变量必须指定变量库；没有“全部变量”的引用时拒绝新增。
-func TestWriteThroughEnvironmentAndVault(t *testing.T) {
+// 存在远端变量库且 keeper 未运行时，同步自动清理服务器上的残留临时解锁记录。
+func TestSyncCleansStaleAuthorizationsWhenKeeperStopped(t *testing.T) {
 	_, fs := fakeDevice(t, "电脑")
-	fs.rename = map[string]string{"A": "LLM_KEY"}
+	fs.vaults = append(fs.vaults, api.Vault{ID: "R", Name: "prod", KeyVersion: "1", Role: "ro", Active: true, LocalDecrypt: false, Names: []string{"S"}})
+	a, err := Load(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fs.endedAll != 1 {
+		t.Fatalf("应当清理一次残留临时解锁，实际调用次数：%d", fs.endedAll)
+	}
+}
+
+// harmonia.toml 配置解析（包括重命名和显式覆盖）。
+func TestResolveWithHarmoniaToml(t *testing.T) {
+	_, _ = fakeDevice(t, "电脑")
+	a, err := Load(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "harmonia.toml")
+	if err := os.WriteFile(cfgPath, []byte("vaults = [\"dev\"]\n[vars]\nRENAMED = \"dev:A\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.Resolve(context.Background(), ResolveOptions{ConfigPath: cfgPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Vars["A"] != "旧值" || got.Vars["RENAMED"] != "旧值" {
+		t.Fatalf("解析结果不对：%+v", got.Vars)
+	}
+}
+
+// 单层结构下的写入和删除。
+func TestWriteAndDeleteInVault(t *testing.T) {
+	_, fs := fakeDevice(t, "电脑")
 	a, err := Load(true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
 	value := "改过的"
-	if r := set1(t, a, "LLM_KEY", VarChange{Value: &value}); r.Status != Written {
-		t.Fatalf("用改名后的名字修改：%+v", r)
+	if r := set1(t, a, "NEW_KEY", VarChange{Value: &value}); r.Status != Written {
+		t.Fatalf("新增变量：%+v", r)
 	}
-	if e := fs.entry(t, "A"); e.Value != "改过的" || e.Note != "旧备注" {
-		t.Fatalf("应写回原变量 A：%+v", e)
+	if e := fs.entry(t, "NEW_KEY"); e.Value != "改过的" {
+		t.Fatalf("应写入 NEW_KEY：%+v", e)
 	}
-	if r := set1(t, a, "NEW_KEY", VarChange{Value: &value}); r.Status != Failed || !strings.Contains(r.Err.Error(), "共享") {
-		t.Fatalf("通过环境新增变量应失败并列出变量库：%+v", r)
-	}
-	res, err := a.SetVariables(ctx, "共享", true, map[string]VarChange{"NEW_KEY": {Value: &value}}, false)
-	if err != nil || res[0].Status != Written {
-		t.Fatalf("指定变量库新增：%+v %v", res, err)
-	}
-	if notice := a.WriteNotice("dev", "LLM_KEY", false, false); !strings.Contains(notice, "共享") || !strings.Contains(notice, " A，") {
-		t.Fatalf("修改已有变量前应提示影响变量库里的原变量：%q", notice)
-	}
-	if notice := a.WriteNotice("共享", "BRAND_NEW", true, false); notice != "" {
-		t.Fatalf("新增变量不需要确认：%q", notice)
-	}
-	if err := a.DeleteVariable(ctx, "dev", "LLM_KEY", false); err != nil {
+	if err := a.DeleteVariable(ctx, "dev", "A"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := fs.vars["A"]; ok {
-		t.Fatal("应删除变量库里的原变量 A")
-	}
-	fs.locked = true
-	res, err = a.SetVariables(ctx, "共享", true, map[string]VarChange{"ANOTHER": {Value: &value}}, false)
-	if err == nil && (len(res) != 1 || res[0].Status != Failed || !strings.Contains(res[0].Err.Error(), "不能修改")) {
-		t.Fatalf("没有“全部变量”的引用时应拒绝新增：%+v", res)
-	}
-	if r := set1(t, a, "NEW_KEY", VarChange{Value: &value}); r.Status != Written {
-		t.Fatalf("读写授权能改环境里已有的变量：%+v", r)
+		t.Fatal("应删除变量 A")
 	}
 }

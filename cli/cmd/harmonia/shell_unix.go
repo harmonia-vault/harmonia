@@ -17,7 +17,7 @@ import (
 // 各处提到这项功能时用的文字。
 const (
 	shellLabel       = "Shell 集成"
-	shellCost        = "开启后，你打开的每个终端都带着允许本机解密的环境中的变量，这个用户运行的任何程序都能读到；本机还会留一份明文变量文件。多数情况下用 harmonia exec -- <命令> 只把变量交给要用的程序就够了。"
+	shellCost        = "开启后，你打开的每个终端都带着允许本机解密的变量库中的变量，这个用户运行的任何程序都能读到；本机还会留一份明文变量文件。多数情况下用 harmonia exec -- <命令> 只把变量交给要用的程序就够了。"
 	shellOnNote      = "Shell 集成已开启：变量对这个用户的所有程序可见，本机留有明文变量文件。不需要时运行 harmonia shell off 关闭，改用 harmonia exec -- <命令>。"
 	logoutNotice     = "已启用 Shell 集成的终端会在下一次命令提示符出现时清理变量。"
 	uninstallSummary = "退出账号、移除后台服务和 shell 集成，并删除 harmonia"

@@ -1,4 +1,4 @@
-// 批准页：电脑请求使用或写入没有开启本机解密的环境里的变量（设计文档 17.4），以及设备详情里“正在生效的授权”。
+// 批准页：电脑请求使用或写入没有开启本机解密的变量库里的变量（设计文档 17.4、20.4）。
 import 'package:flutter/material.dart';
 
 import '../app/controller.dart';
@@ -33,6 +33,7 @@ class _ApprovalPageState extends State<ApprovalPage> {
   List<ApprovalWrite>? _writes;
   String? _writeError;
   bool _showValues = false;
+  bool _unlockWholeVault = false;
   bool _gone = false;
 
   /// 请求出现在待处理列表里；之后从列表消失，说明电脑已取消、超时，或已在另一台管理设备上处理。
@@ -82,6 +83,10 @@ class _ApprovalPageState extends State<ApprovalPage> {
     if (!mounted) return;
     final nav = Navigator.of(context);
     final choice = _choice;
+    final preview = v.wholeVaultUnlockPreview(a);
+    final unlockVaults = (!choice.duration.isOnce && _unlockWholeVault && preview.extraCount > 0 && preview.totalCount <= maxApprovalItems)
+        ? preview.vaultIds
+        : const <String>[];
     final ok = await _submit(() async {
       if (a.isWrite) {
         await v.approveWrite(a);
@@ -90,6 +95,7 @@ class _ApprovalPageState extends State<ApprovalPage> {
           a,
           scope: choice.submitScope,
           expiresAt: choice.duration.expiresAt(DateTime.now().millisecondsSinceEpoch),
+          unlockVaults: unlockVaults,
         );
         await widget.c.rememberApprovalChoice(a.deviceId, choice);
       }
@@ -110,11 +116,20 @@ class _ApprovalPageState extends State<ApprovalPage> {
 
   Future<void> _pickDuration(int minutes) async {
     if (minutes != -2) {
-      setState(() => _choice = ApprovalChoice(ApprovalDuration.decode('$minutes'), _choice.scope));
+      final next = ApprovalDuration.decode('$minutes');
+      setState(() {
+        _choice = ApprovalChoice(next, _choice.scope);
+        if (next.isOnce) _unlockWholeVault = false;
+      });
       return;
     }
     final picked = await askCustomDuration(context);
-    if (picked != null) setState(() => _choice = ApprovalChoice(picked, _choice.scope));
+    if (picked != null) {
+      setState(() {
+        _choice = ApprovalChoice(picked, _choice.scope);
+        if (picked.isOnce) _unlockWholeVault = false;
+      });
+    }
   }
 
   @override
@@ -182,31 +197,23 @@ class _ApprovalPageState extends State<ApprovalPage> {
     ];
   }
 
-  String _origin(ApprovalItem it) {
-    final src = v.approvalSource(it);
-    if (src == null) return '';
-    final vault = v.vaultName(src.vaultId) ?? '已删除的变量库';
-    return src.source == it.name ? '来自 $vault' : '来自 $vault / ${src.source}';
-  }
-
-  String _envName(String id) => v.envDef(id)?.name ?? '未知环境';
+  String _vaultName(String id) => v.vaultName(id) ?? '已删除的变量库';
 
   List<Widget> _readList() {
-    final byEnv = <String, List<ApprovalItem>>{};
+    final byVault = <String, List<ApprovalItem>>{};
     for (final it in a.items) {
-      byEnv.putIfAbsent(it.envId, () => []).add(it);
+      byVault.putIfAbsent(it.vaultId, () => []).add(it);
     }
     return [
-      for (final e in byEnv.entries) ...[
-        SectionTitle('环境“${_envName(e.key)}”'),
+      for (final e in byVault.entries) ...[
+        SectionTitle('变量库“${_vaultName(e.key)}”'),
         Card(
           child: Column(
             children: [
-              for (final it in e.value)
-                ListTile(
-                  title: Text(it.name, style: _mono),
-                  subtitle: Text(_origin(it)),
-                ),
+              for (final (i, it) in e.value.indexed) ...[
+                if (i > 0) const Divider(),
+                ListTile(title: Text(it.name, style: _mono)),
+              ],
             ],
           ),
         ),
@@ -226,10 +233,7 @@ class _ApprovalPageState extends State<ApprovalPage> {
                 title: Text(w.item.name, style: _mono),
                 subtitle: Text(
                   [
-                    if (w.item.vaultId != null)
-                      '新增到变量库“${v.vaultName(w.item.vaultId!) ?? '未知'}”'
-                    else
-                      '修改，${_origin(w.item)}',
+                    '${v.variableNames(w.item.vaultId).contains(w.item.name) ? '修改' : '新增'} · 变量库“${_vaultName(w.item.vaultId)}”',
                     if (w.plain['value'] is String) '值：${_showValues ? w.plain['value'] : '••••••'}' else '值不变',
                     if (w.plain['note'] is String) '备注：${w.plain['note']}',
                   ].join('\n'),
@@ -238,7 +242,7 @@ class _ApprovalPageState extends State<ApprovalPage> {
             for (final it in a.deletes)
               ListTile(
                 title: Text(it.name, style: _mono),
-                subtitle: Text('删除，${_origin(it)}'),
+                subtitle: Text('删除 · 变量库“${_vaultName(it.vaultId)}”'),
               ),
           ],
         ),
@@ -251,13 +255,13 @@ class _ApprovalPageState extends State<ApprovalPage> {
             child: Text(_showValues ? '隐藏值' : '显示值'),
           ),
         ),
-      const SizedBox(height: Space.sm),
-      Text('改的是变量库里的原变量，引用它的环境都会受影响。', style: _muted(context)),
     ];
   }
 
   List<Widget> _options() {
     final current = _choice.duration;
+    final preview = v.wholeVaultUnlockPreview(a);
+    final canUnlockWhole = !current.isOnce && preview.extraCount > 0 && preview.totalCount <= maxApprovalItems;
     return [
       const SizedBox(height: Space.lg),
       Card(
@@ -288,6 +292,17 @@ class _ApprovalPageState extends State<ApprovalPage> {
           ),
         const SizedBox(height: Space.sm),
         Text(_choice.scope == scopeAll ? '这台电脑上的程序都能用，适合 IDE、AI 工具。' : '只在发起请求的终端里有效，关闭终端即结束。', style: _muted(context)),
+        if (canUnlockWhole) ...[
+          const SizedBox(height: Space.md),
+          Card(
+            child: AppCheckboxTile(
+              value: _unlockWholeVault,
+              onChanged: (val) => setState(() => _unlockWholeVault = val),
+              title: Text('同时临时解锁整个所属变量库（共 ${preview.totalCount} 个变量）'),
+              subtitle: const Text('把这些变量库当前的变量一并交给电脑暂存，不会发放变量库密钥。'),
+            ),
+          ),
+        ],
       ],
     ];
   }
@@ -338,7 +353,7 @@ Future<ApprovalDuration?> askCustomDuration(BuildContext context) async {
               }
               Navigator.pop(ctx, ApprovalDuration.of(minutes));
             },
-            child: const Text('确定'),
+            child: const Text('应用'),
           ),
         ],
       ),
@@ -346,117 +361,4 @@ Future<ApprovalDuration?> askCustomDuration(BuildContext context) async {
   );
   ctrl.dispose();
   return result;
-}
-
-/// 设备详情里“正在生效的授权”：环境和变量、授权范围、剩余时间，可以结束。
-class AuthorizationsSection extends StatefulWidget {
-  const AuthorizationsSection({super.key, required this.c, required this.device});
-  final AppController c;
-  final DeviceInfo device;
-  @override
-  State<AuthorizationsSection> createState() => _AuthorizationsSectionState();
-}
-
-class _AuthorizationsSectionState extends State<AuthorizationsSection> {
-  List<AuthorizationInfo>? _list;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final list = await widget.c.vault.authorizations(deviceId: widget.device.id);
-      if (mounted) setState(() => _list = list);
-    } catch (_) {
-      // 离线时不显示这一节。
-    }
-  }
-
-  Future<void> _end(AuthorizationInfo x) async {
-    final ok = await runBusy(context, () => widget.c.guard(() => widget.c.vault.endAuthorization(x.id)), done: '已结束');
-    if (ok) await _load();
-  }
-
-  Widget _authorization(AuthorizationInfo x) {
-    final environments = <String, List<String>>{};
-    for (final it in x.items) {
-      (environments[it.envId] ??= []).add(it.name);
-    }
-    final secondary = TextStyle(color: context.palette.mute, fontSize: 13, height: 1.5);
-    final scope = x.scope == scopeTerminal ? '仅发起请求的终端' : '这台电脑上的所有程序';
-    final until = x.expiresAt == 0 ? '长期' : '到 ${formatTime(x.expiresAt)}';
-    return Padding(
-      padding: const EdgeInsets.all(Space.lg),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final (i, entry) in environments.entries.indexed) ...[
-                      if (i > 0) const SizedBox(height: Space.md),
-                      Text(widget.c.vault.envDef(entry.key)?.name ?? '未知环境', style: secondary),
-                      const SizedBox(height: Space.xs),
-                      for (final name in entry.value)
-                        Text(name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, height: 1.5)),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: Space.sm),
-              TextButton(
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(48, 44),
-                  padding: const EdgeInsets.symmetric(horizontal: Space.md),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                onPressed: () => _end(x),
-                child: const Text('结束'),
-              ),
-            ],
-          ),
-          const SizedBox(height: Space.sm),
-          Wrap(
-            spacing: Space.md,
-            runSpacing: Space.xs,
-            children: [
-              Text(scope, style: secondary),
-              Text(until, style: secondary),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final list = _list;
-    if (list == null || list.isEmpty) return const SizedBox.shrink();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const SectionTitle('正在生效的授权'),
-        Card(
-          child: Column(
-            children: [
-              for (final (i, x) in list.indexed) ...[
-                if (i > 0) const Divider(indent: Space.lg, endIndent: Space.lg),
-                _authorization(x),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: Space.sm),
-        Text('电脑离线时，要等它重新联网才会结束。', style: _muted(context)),
-      ],
-    );
-  }
 }

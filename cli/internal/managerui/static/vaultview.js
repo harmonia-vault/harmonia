@@ -40,11 +40,7 @@ export function vaultView(ctx, vaultId) {
 
   async function remove() {
     const v = vault();
-    const lines = [`将删除变量库“${v.name}”和其中的 ${v.count} 个变量，删除后无法恢复。`];
-    if (v.envs.length) {
-      lines.push(`下面 ${v.envs.length} 个环境引用了它，删除后这些引用会显示为“已失效”，不再提供变量，需要到环境里删掉或换成其他变量库：`,
-        h('ul', { class: 'names' }, v.envs.map((n) => h('li', { text: n }))));
-    }
+    const lines = [`将删除变量库“${v.name}”、其中的 ${v.count} 个变量以及所有电脑对它的授权，删除后无法恢复。`];
     if (!await confirmBox('删除变量库', lines, '删除变量库', { danger: true })) return;
     try {
       await call('/api/vaults/delete', { vault: v.id });
@@ -60,7 +56,7 @@ export function vaultView(ctx, vaultId) {
     const chosen = [...picked];
     const v = vault();
     const ok = await confirmBox('删除变量', [
-      `将从变量库“${v.name}”删除这 ${chosen.length} 个变量，引用它们的环境${v.envs.length ? `（${v.envs.join('、')}）` : ''}和所有设备都会失去它们：`,
+      `将从变量库“${v.name}”删除这 ${chosen.length} 个变量，所有已授权设备都会失去它们：`,
       h('ul', { class: 'names' }, chosen.map((n) => h('li', { class: 'mono', text: n }))),
     ], `删除 ${chosen.length} 个变量`, { danger: true });
     if (!ok) return;
@@ -146,7 +142,6 @@ export function vaultView(ctx, vaultId) {
       render();
     };
     mount(bodySlot,
-      v.envs.length === 0 && h('p', { class: 'warn small', text: '还没有环境引用这个变量库，电脑拿不到其中的变量。到左侧“环境”里新建或编辑一个环境，添加对它的引用。' }),
       vars.length > 0 && h('div', { class: 'table' }, h('table', {},
         h('thead', {}, h('tr', {}, h('th', { class: 'tick' }, all), h('th', { text: '名称' }), h('th', { text: '值' }), h('th', { class: 'ops' }, h('span', { class: 'sr', text: '操作' })))),
         h('tbody', {}, visible.map(row), visible.length === 0 && h('tr', {}, h('td', { colSpan: 4, class: 'mute none', text: `没有名称或备注包含“${filter}”的变量。` }))))),
@@ -164,6 +159,9 @@ export function vaultView(ctx, vaultId) {
       mount(main, headSlot, barSlot, bodySlot);
       mounted = true;
     }
+    const copyId = iconButton('copy', '复制变量库 ID', {
+      onclick: () => copyText(() => v.id).then(() => toast('已复制变量库 ID。')),
+    });
     mount(headSlot,
       h('header', { class: 'env-head' },
         h('div', { class: 'env-title' }, h('span', { class: 'kind' }, icon('vault', 16), '变量库'), h('h1', { text: v.name }),
@@ -171,7 +169,8 @@ export function vaultView(ctx, vaultId) {
           iconButton('trash', '删除变量库', { onclick: remove })),
         h('ul', { class: 'facts' },
           h('li', {}, icon('key', 16), h('b', { text: String(v.count) }), ' 个变量'),
-          h('li', { title: v.envs.join('、') || '还没有环境引用它' }, icon('layers', 16), v.envs.length ? [h('b', { text: String(v.envs.length) }), ' 个环境引用'] : '没有环境引用'))));
+          h('li', {}, icon('layers', 16), h('b', { text: String(v.devices) }), ' 台设备可读取'),
+          h('li', {}, h('span', { class: 'mono', text: v.id }), copyId))));
     search.placeholder = `在 ${vars.length} 个变量里按名称或备注筛选`;
     if (search.value !== filter) search.value = filter;
     if (picked.size) {

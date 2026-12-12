@@ -72,16 +72,16 @@ void main() {
   test('两次调试会话不共享数据、PIN 或外观，重置恢复示例', () async {
     final other = await DebugSession.create(prepareGlass: () async {});
     addTearDown(other.dispose);
-    await session.vault.deleteEnvironment('debug-env-1');
+    await session.vault.deleteVault('debug-vault-1');
     await session.c.identity.keyring.changePin(Uint8List(32), '654321');
     await session.c.setColorMode(AppColorMode.dark);
     await session.c.setGlassOpacity(0.75);
-    expect(other.vault.environments.any((e) => e.id == 'debug-env-1'), isTrue);
+    expect(other.vault.vaults.any((v) => v.id == 'debug-vault-1'), isTrue);
     expect((await other.c.identity.keyring.unlock('123456')).key, Uint8List(32));
     expect(other.c.appearance.colorMode, AppColorMode.system);
     expect(other.c.appearance.glassOpacity, 0.5);
     session.reset();
-    expect(session.vault.environments.any((e) => e.id == 'debug-env-1'), isTrue);
+    expect(session.vault.vaults.any((v) => v.id == 'debug-vault-1'), isTrue);
     expect((await session.c.identity.keyring.unlock('123456')).key, Uint8List(32));
   });
 }

@@ -132,7 +132,7 @@ func Login(ctx context.Context, in LoginInput, prompt PairingPrompt) (*App, int,
 		return a, 0, fmt.Errorf("已接入账号，但首次同步失败：%w", err)
 	}
 	cache, _ := d.Cache()
-	return a, len(cache.Environments), nil
+	return a, len(cache.Vaults), nil
 }
 
 // Logout 通知服务器移除本机，然后清除本机数据。离线时只清除本机数据。

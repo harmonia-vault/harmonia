@@ -13,37 +13,31 @@ import (
 	"strings"
 
 	"github.com/harmonia-vault/harmonia/cli/internal/app"
-	"golang.org/x/term"
 )
 
 func cmdVar(ctx context.Context, args []string) error {
-	f, err := parseFlags(args, "env=", "vault=", "note=", "show", "yes")
+	f, err := parseFlags(args, "vault=", "note=", "show")
 	if err != nil {
 		return err
-	}
-	if _, ok := f.values["vault"]; ok && (len(f.args) == 0 || f.args[0] == "list") {
-		return usageError("var list 只接受 --env；用 harmonia var list --env <环境名称或ID> 查看变量")
 	}
 	a, err := app.Load(true)
 	if err != nil {
 		return err
 	}
 	if len(f.args) == 0 || f.args[0] == "list" {
+		if _, ok := f.values["note"]; ok {
+			return usageError("用法：harmonia var list [--vault <变量库>] [--show]")
+		}
 		if err := refresh(ctx, a); err != nil {
 			return err
 		}
-		return listVars(a, f.values["env"], f.bools["show"])
+		return listVars(a, f.values["vault"], f.bools["show"])
 	}
 	switch f.args[0] {
 	case "set":
 		w, err := parseVarWrite(f)
 		if err != nil {
 			return err
-		}
-		target, name := w.target, w.name
-		if !confirmWrite(a, target, name, w.vaultOnly, false, f.bools["yes"]) {
-			fmt.Println("已取消。")
-			return nil
 		}
 		var ch app.VarChange
 		if note, ok := f.values["note"]; ok {
@@ -52,13 +46,13 @@ func cmdVar(ctx context.Context, args []string) error {
 		if w.value != nil {
 			ch.Value = w.value
 		} else if ch.Note == nil {
-			value, err := promptSecret(fmt.Sprintf("%s 的值：", name))
+			value, err := promptSecret(fmt.Sprintf("%s 的值：", w.name))
 			if err != nil {
 				return err
 			}
 			ch.Value = &value
 		}
-		res, err := a.SetVariables(ctx, target, w.vaultOnly, map[string]app.VarChange{name: ch}, false)
+		res, err := a.SetVariables(ctx, w.target, map[string]app.VarChange{w.name: ch}, false)
 		if err != nil && res == nil {
 			return err
 		}
@@ -69,11 +63,11 @@ func cmdVar(ctx context.Context, args []string) error {
 			return err
 		}
 		if res[0].Status == app.Approved {
-			fmt.Printf("已在手机上批准并写入 %s。\n", name)
+			fmt.Printf("已在手机上批准并写入 %s。\n", w.name)
 		} else {
-			fmt.Printf("已写入 %s，回读校验一致。\n", name)
+			fmt.Printf("已写入 %s，回读校验一致。\n", w.name)
 		}
-		notes, err := a.Shadowing(target, name, w.vaultOnly)
+		notes, err := a.Shadowing(w.target, w.name)
 		if err != nil {
 			return err
 		}
@@ -85,11 +79,7 @@ func cmdVar(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if !confirmWrite(a, w.target, w.name, w.vaultOnly, true, f.bools["yes"]) {
-			fmt.Println("已取消。")
-			return nil
-		}
-		if err := a.DeleteVariable(ctx, w.target, w.name, w.vaultOnly); err != nil {
+		if err := a.DeleteVariable(ctx, w.target, w.name); err != nil {
 			return err
 		}
 		fmt.Printf("已删除 %s。\n", w.name)
@@ -99,66 +89,46 @@ func cmdVar(ctx context.Context, args []string) error {
 	return nil
 }
 
-// varWrite 是命令行明确指定的写入目标；不根据目标名称推断类型。
+// varWrite 是写入或删除变量时的参数。
 type varWrite struct {
-	target    string
-	name      string
-	value     *string
-	vaultOnly bool
+	target string
+	name   string
+	value  *string
 }
 
 func parseVarWrite(f *flags) (varWrite, error) {
 	op := f.args[0]
-	usage := "用法：harmonia var " + op + " <环境> <变量名> | harmonia var " + op + " --vault <变量库> <变量名>"
+	usage := "用法：harmonia var " + op + " <变量库> <变量名>"
 	if op == "set" {
-		usage += " [值] [--note 备注] [--yes]"
-	} else {
-		usage += " [--yes]"
+		usage += " [值] [--note 备注]"
 	}
-	if _, ok := f.values["env"]; ok {
-		return varWrite{}, usageError("修改和删除变量时直接填写环境名称或 ID，不使用 --env。" + usage)
+	if _, ok := f.values["vault"]; ok {
+		return varWrite{}, usageError("修改和删除变量时直接填写变量库名称或 ID，不使用 --vault。" + usage)
 	}
 	_, hasNote := f.values["note"]
 	if f.bools["show"] || (op == "rm" && hasNote) {
 		return varWrite{}, usageError(usage)
 	}
 	pos := f.args[1:]
-	target, vaultOnly := f.values["vault"]
-	if !vaultOnly && len(pos) > 0 {
-		target, pos = pos[0], pos[1:]
-	}
-	if strings.TrimSpace(target) == "" || len(pos) < 1 || len(pos) > 2 || (op == "rm" && len(pos) != 1) {
+	if len(pos) < 2 || len(pos) > 3 || (op == "rm" && len(pos) != 2) || strings.TrimSpace(pos[0]) == "" {
 		return varWrite{}, usageError(usage)
 	}
-	w := varWrite{target: target, name: pos[0], vaultOnly: vaultOnly}
-	if len(pos) == 2 {
-		w.value = &pos[1]
+	w := varWrite{target: pos[0], name: pos[1]}
+	if len(pos) == 3 {
+		w.value = &pos[2]
 	}
 	return w, nil
 }
 
-// confirmWrite 在终端里修改或删除已有变量前确认：写的是变量库里的原变量，会影响所有引用它的环境。
-// 给了 --yes 或不在终端里运行时不询问，只提示。
-func confirmWrite(a *app.App, target, name string, vaultOnly, del, yes bool) bool {
-	notice := a.WriteNotice(target, name, vaultOnly, del)
-	if notice == "" {
-		return true
-	}
-	if yes || !term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprintln(os.Stderr, "注意："+sentence(notice))
-		return true
-	}
-	return confirmYes(notice + "。继续吗？")
-}
-
 func cmdImport(ctx context.Context, args []string) error {
-	f, err := parseFlags(args, "vault=", "file=", "format=", "json")
+	f, err := parseFlags(args, "file=", "format=", "json")
 	if err != nil {
 		return err
 	}
-	if f.values["vault"] == "" {
-		return errors.New("用法：harmonia import --vault <变量库> [--file 文件|-] [--format dotenv|json] [--json]")
+	if len(f.args) != 1 || strings.TrimSpace(f.args[0]) == "" {
+		return errors.New("用法：harmonia import <变量库> [--file 文件|-] [--format dotenv|json] [--json]")
 	}
+	target := f.args[0]
 	a, err := app.Load(true)
 	if err != nil {
 		return err
@@ -184,7 +154,7 @@ func cmdImport(ctx context.Context, args []string) error {
 	for n, v := range vars {
 		changes[n] = app.VarChange{Value: &v}
 	}
-	res, err := a.SetVariables(ctx, f.values["vault"], true, changes, true)
+	res, err := a.SetVariables(ctx, target, changes, true)
 	if res == nil {
 		return err
 	}

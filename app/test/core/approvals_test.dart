@@ -20,14 +20,14 @@ class RecordingApi extends ApiClient {
   }
 }
 
-/// 解密结果直接给定的保险库：变量库 v 里有 OPENAI_API_KEY、MODEL、RO。
+/// 解密结果直接给定的保险库：变量库 v 里有 OPENAI_API_KEY、MODEL；变量库 v_ro 里有 RO。
 class TestVault extends Vault {
   TestVault(HCrypto crypto) : super(crypto, MemoryStore(), MemoryStore());
   @override
-  Map<String, VarEntry> entries(String vaultId) => {
-    'OPENAI_API_KEY': const VarEntry('sk-1', note: '备注'),
-    'MODEL': const VarEntry('m'),
-    'RO': const VarEntry('ro'),
+  Map<String, VarEntry> entries(String vaultId) => switch (vaultId) {
+    'v' => {'OPENAI_API_KEY': const VarEntry('sk-1', note: '备注'), 'MODEL': const VarEntry('m')},
+    'v_ro' => {'RO': const VarEntry('ro')},
+    _ => {},
   };
 }
 
@@ -59,39 +59,19 @@ void main() {
         boxSeed: '',
       );
     final cert = b64(crypto.sign(root, deviceCertMsg('pc', 'client', b64(dev.pub), b64(devBox.pub))));
-    const items = [
-      EnvItem('LLM_KEY', 'v', 'OPENAI_API_KEY'),
-      EnvItem('MODEL', 'v', 'MODEL'),
-      EnvItem('RO', 'v2', 'RO'),
-    ];
     vault.cache
       ..self = {'kind': 'manager'}
-      ..environments = [
-        Environment('env', '生产', 'rw', 0, items: items),
-        Environment('local', '本机', 'rw', 0, items: items),
+      ..vaults = [
+        VaultInfo('v', '共享', 1, names: const ['MODEL', 'OPENAI_API_KEY']),
+        VaultInfo('v_ro', '只读库', 1, names: const ['RO']),
+        VaultInfo('local', '本机', 1, names: const ['MODEL']),
       ]
       ..variables = {
         'v': {'OPENAI_API_KEY': CachedVariable('', 1), 'MODEL': CachedVariable('', 1)},
+        'v_ro': {'RO': CachedVariable('', 1)},
+        'local': {'MODEL': CachedVariable('', 1)},
       }
       ..manager = {
-        'vaults': [
-          {'id': 'v', 'name': '共享', 'keyVersion': '1'},
-        ],
-        'environments': [
-          {
-            'id': 'env',
-            'name': '生产',
-            'refs': [
-              {
-                'vaultId': 'v',
-                'scope': 'all',
-                'items': [
-                  {'name': 'OPENAI_API_KEY', 'as': 'LLM_KEY'},
-                ],
-              },
-            ],
-          },
-        ],
         'devices': [
           {
             'id': 'pc',
@@ -104,8 +84,9 @@ void main() {
             'createdAt': 0,
             'lastSeenAt': 0,
             'grants': [
-              {'environmentId': 'env', 'role': 'rw', 'expiresAt': 0, 'localDecrypt': false},
-              {'environmentId': 'local', 'role': 'rw', 'expiresAt': 0, 'localDecrypt': true},
+              {'vaultId': 'v', 'role': 'rw', 'expiresAt': 0, 'localDecrypt': false},
+              {'vaultId': 'v_ro', 'role': 'ro', 'expiresAt': 0, 'localDecrypt': false},
+              {'vaultId': 'local', 'role': 'rw', 'expiresAt': 0, 'localDecrypt': true},
             ],
           },
         ],
@@ -132,20 +113,16 @@ void main() {
     });
   }
 
-  Map<String, String> item(String env, String name, [String? vaultId]) => {
-    'environmentId': env,
-    'name': name,
-    'vaultId': ?vaultId,
-  };
+  Map<String, String> item(String vaultId, String name) => {'vaultId': vaultId, 'name': name};
 
   test('按自己的数据核对请求', () {
     final ok = request({
-      'items': [item('env', 'LLM_KEY')],
+      'items': [item('v', 'OPENAI_API_KEY')],
     });
     expect(vault.approvalProblem(ok), isNull);
     expect(ok.code, approvalCode(ok.detail));
     final forged = request({
-      'items': [item('env', 'LLM_KEY')],
+      'items': [item('v', 'OPENAI_API_KEY')],
     }, signer: crypto.signKeyFromSeed(crypto.random(32)));
     expect(vault.approvalProblem(forged), contains('签名'));
     expect(
@@ -159,7 +136,7 @@ void main() {
     expect(
       vault.approvalProblem(
         request({
-          'items': [item('env', 'NOPE')],
+          'items': [item('v', 'NOPE')],
         }),
       ),
       contains('没有 NOPE'),
@@ -169,21 +146,17 @@ void main() {
       'items': items,
       'delete': del,
     };
-    expect(vault.approvalProblem(request(write([item('env', 'MODEL')], [item('env', 'LLM_KEY')]))), isNull);
-    expect(vault.approvalProblem(request(write([item('env', 'NEW_ONE', 'v')]))), isNull);
-    expect(vault.approvalProblem(request(write([item('env', 'MODEL', 'v')]))), contains('不能'));
-    // 读写授权能改、能删环境里的任何变量；环境里没有的不行。
-    expect(vault.approvalProblem(request(write([item('env', 'RO')]))), isNull);
-    expect(vault.approvalProblem(request(write([], [item('env', 'RO')]))), isNull);
-    expect(vault.approvalProblem(request(write([item('env', 'GHOST')]))), contains('没有 GHOST'));
-    expect(vault.approvalProblem(request(write([], [item('env', 'GHOST')]))), contains('没有 GHOST'));
+    expect(vault.approvalProblem(request(write([item('v', 'MODEL')], [item('v', 'OPENAI_API_KEY')]))), isNull);
+    expect(vault.approvalProblem(request(write([item('v', 'NEW_ONE')]))), isNull);
+    expect(vault.approvalProblem(request(write([item('v_ro', 'RO')]))), contains('只读'));
+    expect(vault.approvalProblem(request(write([], [item('v', 'GHOST')]))), contains('没有 GHOST'));
   });
 
   test('批准读取：只交出请求的变量，加密给临时公钥并由 root 签名', () async {
     final eph = crypto.boxKeyFromSeed(crypto.random(32));
     final a = request({
       'ephPub': b64(eph.pub),
-      'items': [item('env', 'LLM_KEY')],
+      'items': [item('v', 'OPENAI_API_KEY')],
     });
     await vault.approveRead(a, scope: scopeTerminal, expiresAt: 99);
     final (method, path, body) = api.calls.single;
@@ -197,13 +170,49 @@ void main() {
     expect(grant['expiresAt'], 99);
     expect(grant['values'], [
       {
-        'environmentId': 'env',
-        'name': 'LLM_KEY',
         'vaultId': 'v',
-        'source': 'OPENAI_API_KEY',
+        'name': 'OPENAI_API_KEY',
         'plain': {'value': 'sk-1', 'note': '备注'},
       },
     ]);
+  });
+
+  test('批准读取支持勾选同时临时解锁整个所属变量库，并拒绝非法组合', () async {
+    final eph = crypto.boxKeyFromSeed(crypto.random(32));
+    final a = request({
+      'ephPub': b64(eph.pub),
+      'items': [item('v', 'OPENAI_API_KEY')],
+    });
+    final preview = vault.wholeVaultUnlockPreview(a);
+    expect(preview.vaultIds, ['v']);
+    expect((preview.totalCount, preview.extraCount), (2, 1));
+
+    await expectLater(
+      vault.approveRead(a, scope: scopeOnce, expiresAt: 0, unlockVaults: ['v']),
+      throwsA(isA<VaultException>()),
+    );
+    await expectLater(
+      vault.approveRead(a, scope: scopeAll, expiresAt: 0, unlockVaults: ['v_ro']),
+      throwsA(isA<VaultException>()),
+    );
+
+    await vault.approveRead(a, scope: scopeAll, expiresAt: 0, unlockVaults: ['v']);
+    final (_, _, body) = api.calls.single;
+    final b = body! as Map<String, dynamic>;
+    expect(b['unlockVaults'], ['v']);
+    final grant = jsonDecode(utf8.decode(crypto.open(eph, unb64(b['sealed'] as String)))) as Map<String, dynamic>;
+    final names = (grant['values'] as List).map((x) => (x as Map)['name']).toList();
+    expect(names, ['OPENAI_API_KEY', 'MODEL']);
+  });
+
+  test('按设备或按变量库锁定临时解锁', () async {
+    await vault.endAllAuthorizations(deviceId: 'pc');
+    await vault.endAllAuthorizations(deviceId: 'pc', vaultId: 'v');
+    expect(api.calls.length, 2);
+    expect((api.calls[0].$1, api.calls[0].$2), ('POST', '/api/v1/authorizations/end-all'));
+    expect(api.calls[0].$3, {'deviceId': 'pc'});
+    expect((api.calls[1].$1, api.calls[1].$2), ('POST', '/api/v1/authorizations/end-all'));
+    expect(api.calls[1].$3, {'deviceId': 'pc', 'vaultId': 'v'});
   });
 
   test('写入内容：只认加密给这台手机、请求 ID 和变量都一致的', () {
@@ -211,7 +220,7 @@ void main() {
     ApprovalRequest write(Map<String, dynamic> content, {String manager = 'phone'}) => request(
       {
         'kind': 'write',
-        'items': [item('env', 'NEW_ONE', 'v')],
+        'items': [item('v', 'NEW_ONE')],
       },
       payload: jsonEncode({
         'sealed': [
@@ -223,7 +232,7 @@ void main() {
       'requestId': 'req-1',
       'set': [
         {
-          ...item('env', 'NEW_ONE', 'v'),
+          ...item('v', 'NEW_ONE'),
           'plain': {'value': 'x'},
         },
       ],
@@ -238,7 +247,7 @@ void main() {
           'requestId': 'req-1',
           'set': [
             {
-              ...item('env', 'MODEL'),
+              ...item('v', 'MODEL'),
               'plain': {'value': 'x'},
             },
           ],
@@ -253,7 +262,7 @@ void main() {
           'requestId': 'req-1',
           'set': [
             {
-              ...item('env', 'NEW_ONE', 'v'),
+              ...item('v', 'NEW_ONE'),
               'plain': {'note': 'x'},
             },
           ],
@@ -263,12 +272,18 @@ void main() {
     );
     // 仅删除变量的请求：兼容 set 为 null 或空列表，且旧缓存缺 shellEnabled 时不崩溃。
     final delOnly = request(
-      {'kind': 'write', 'items': [], 'delete': [item('env', 'LLM_KEY')]},
+      {
+        'kind': 'write',
+        'items': [],
+        'delete': [item('v', 'OPENAI_API_KEY')],
+      },
       payload: jsonEncode({
         'sealed': [
           {
             'managerId': 'phone',
-            'sealed': b64(crypto.seal(Uint8List.fromList(utf8.encode(jsonEncode({'requestId': 'req-1', 'set': null}))), vault.boxKey!.pub)),
+            'sealed': b64(
+              crypto.seal(Uint8List.fromList(utf8.encode(jsonEncode({'requestId': 'req-1', 'set': null}))), vault.boxKey!.pub),
+            ),
           },
         ],
       }),

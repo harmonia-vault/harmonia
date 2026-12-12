@@ -37,7 +37,7 @@ type Requester struct {
 
 var (
 	ErrRejected = errors.New("手机上拒绝了这次请求")
-	ErrExpired  = errors.New("2 分钟内没有在手机上批准，请重新运行。需要无人值守运行时，可以在手机上这台电脑这个环境的授权里展开“高级”，开启“无人值守使用”")
+	ErrExpired  = errors.New("2 分钟内没有在手机上批准，请重新运行。需要无人值守运行时，可以在手机上这台电脑这个变量库的授权里展开“高级”，开启“无人值守使用”")
 	ErrLost     = errors.New("等待批准时与服务器的连接断开了，请检查网络后重新运行")
 	ErrCanceled = errors.New("已取消等待手机批准")
 	errBadGrant = errors.New("手机返回的批准结果无法验证，已丢弃。请确认服务器地址是否正确，然后重新运行")
@@ -51,11 +51,9 @@ type Plain struct {
 
 // Value 是批准结果里的一个变量。
 type Value struct {
-	EnvironmentID string `json:"environmentId"`
-	Name          string `json:"name"`
-	VaultID       string `json:"vaultId"`
-	Source        string `json:"source"`
-	Plain         Plain  `json:"plain"`
+	VaultID string `json:"vaultId"`
+	Name    string `json:"name"`
+	Plain   Plain  `json:"plain"`
 }
 
 // Grant 是验证过签名、解开后的批准结果。
@@ -166,12 +164,22 @@ func openGrant(rootPub []byte, eph hc.BoxKey, id string, items []api.ApprovalIte
 		return nil, errBadGrant
 	}
 	want := map[[2]string]bool{}
+	allowedVaults := map[string]bool{}
 	for _, it := range items {
-		want[[2]string{it.EnvironmentID, it.Name}] = true
+		want[[2]string{it.VaultID, it.Name}] = true
+		allowedVaults[it.VaultID] = true
 	}
+	seen := map[[2]string]bool{}
 	for _, v := range g.Values {
-		key := [2]string{v.EnvironmentID, v.Name}
-		if !want[key] {
+		if v.VaultID == "" || v.Name == "" || !allowedVaults[v.VaultID] {
+			return nil, errBadGrant
+		}
+		key := [2]string{v.VaultID, v.Name}
+		if seen[key] {
+			return nil, errBadGrant
+		}
+		seen[key] = true
+		if g.Scope == ScopeOnce && !want[key] {
 			return nil, errBadGrant
 		}
 		delete(want, key)

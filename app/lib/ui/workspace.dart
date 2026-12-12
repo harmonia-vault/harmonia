@@ -7,8 +7,6 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import '../app/controller.dart';
 import 'adaptive_navigation.dart';
 import 'devices.dart';
-import 'environments.dart';
-import 'env_page.dart';
 import 'glass.dart';
 import 'navigation_shell.dart';
 import 'settings.dart';
@@ -40,9 +38,9 @@ class _WorkspacePage {
 }
 
 class _WorkspaceState extends State<Workspace> {
-  final _navigators = List.generate(4, (_) => GlobalKey<NavigatorState>());
-  final _heroes = List.generate(4, (_) => HeroController());
-  final _masterKeys = List.generate(3, (_) => GlobalKey());
+  final _navigators = List.generate(3, (_) => GlobalKey<NavigatorState>());
+  final _heroes = List.generate(3, (_) => HeroController());
+  final _masterKeys = List.generate(2, (_) => GlobalKey());
   final _selected = <int, WorkspaceEntry>{};
   final _waiting = <int, Completer<void>>{};
   final _pages = <int, List<_WorkspacePage>>{};
@@ -84,18 +82,10 @@ class _WorkspaceState extends State<Workspace> {
           ),
       ],
       [
-        for (final e in c.vault.environments)
-          WorkspaceEntry(
-            tab: 1,
-            id: 'env:${e.id}',
-            page: (_) => EnvironmentPage(c: c, envId: e.id),
-          ),
-      ],
-      [
         for (final manager in [true, false])
           for (final d in c.vault.devices.where((d) => d.isManager == manager))
             WorkspaceEntry(
-              tab: 2,
+              tab: 1,
               id: 'device:${d.id}',
               page: (_) => DevicePage(c: c, deviceId: d.id),
             ),
@@ -142,7 +132,7 @@ class _WorkspaceState extends State<Workspace> {
     return page.closed.future.then((value) => value as T?);
   }
 
-  void _showSettings() => _navigators[3].currentState!.popUntil((route) => route.isFirst);
+  void _showSettings() => _navigators[2].currentState!.popUntil((route) => route.isFirst);
 
   void _removed(int tab, Page<Object?> page) {
     final editor = _pages[tab]?.where((editor) => editor.key == page.key).firstOrNull;
@@ -175,8 +165,7 @@ class _WorkspaceState extends State<Workspace> {
     final c = widget.c;
     final masterPages = [
       VaultsTab(key: _masterKeys[0], c: c),
-      EnvironmentsTab(key: _masterKeys[1], c: c),
-      DevicesTab(key: _masterKeys[2], c: c),
+      DevicesTab(key: _masterKeys[1], c: c),
       SettingsSidebar(onSelected: _showSettings),
     ];
     final twoPanes = layout.twoPanes;
@@ -206,7 +195,7 @@ class _WorkspaceState extends State<Workspace> {
                       ? IndexedStack(
                           index: _tab,
                           children: [
-                            for (var i = 0; i < 4; i++)
+                            for (var i = 0; i < 3; i++)
                               WorkspacePane(
                                 master: true,
                                 active: i == _tab,
@@ -227,7 +216,7 @@ class _WorkspaceState extends State<Workspace> {
                   child: IndexedStack(
                     index: _tab,
                     children: [
-                      for (var i = 0; i < 4; i++)
+                      for (var i = 0; i < 3; i++)
                         WorkspacePane(
                           master: false,
                           active: i == _tab,
@@ -238,12 +227,12 @@ class _WorkspaceState extends State<Workspace> {
                             child: HeroControllerScope(
                               controller: _heroes[i],
                               child: NavigatorPopHandler<Object?>(
-                                enabled: i == _tab && (!layout.twoPanes || i == 3 || (_pages[i]?.isNotEmpty ?? false)),
+                                enabled: i == _tab && (!layout.twoPanes || i == 2 || (_pages[i]?.isNotEmpty ?? false)),
                                 onPopWithResult: (value) => _navigators[i].currentState!.maybePop(value),
                                 child: Navigator(
                                   key: _navigators[i],
                                   pages: [
-                                    if (i == 3)
+                                    if (i == 2)
                                       MaterialPage(
                                         key: const ValueKey('settings'),
                                         child: SettingsTab(c: c),

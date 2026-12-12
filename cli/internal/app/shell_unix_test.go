@@ -39,7 +39,7 @@ func TestShellSwitchSyncAndLocalDecrypt(t *testing.T) {
 		t.Fatalf("未回报开启结果：%+v", server.shellState)
 	}
 	// 服务端取消本机解密后，即使缓存里仍有密文与钥匙，自动加载也不能使用。
-	server.envs[0].LocalDecrypt = false
+	server.vaults[0].LocalDecrypt = false
 	if err := a.Sync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestShellSwitchSyncAndLocalDecrypt(t *testing.T) {
 	if server.shellState == nil || server.shellState.Enabled || server.shellState.Error != nil {
 		t.Fatalf("未回报关闭结果：%+v", server.shellState)
 	}
-	server.envs[0].LocalDecrypt = true
+	server.vaults[0].LocalDecrypt = true
 	if err := a.SetShellEnabled(context.Background(), true); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestShellMissingEntryClearsPreviouslyPublishedValues(t *testing.T) {
 	if err := os.WriteFile(rc, []byte("# replaced\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	server.envs[0].LocalDecrypt = false
+	server.vaults[0].LocalDecrypt = false
 	if err := a.Sync(context.Background()); !errors.Is(err, shell.ErrNotReady) {
 		t.Fatalf("应报告入口缺失：%v", err)
 	}
