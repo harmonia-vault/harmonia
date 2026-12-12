@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
 )
 
 const unitName = "harmonia.service"
@@ -20,6 +21,8 @@ func unitPath() string {
 	return filepath.Join(base, "systemd", "user", unitName)
 }
 
+func systemdEscape(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+
 // Install 安装并启动后台服务。bin 为 harmonia 可执行文件的绝对路径，dataDir 为本机数据目录。
 func Install(bin, dataDir string) (*Result, error) {
 	unit := fmt.Sprintf(`[Unit]
@@ -29,13 +32,13 @@ Wants=network-online.target
 
 [Service]
 ExecStart=%q daemon
-Environment=HARMONIA_HOME=%s
+Environment=%q
 Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=default.target
-`, bin, dataDir)
+`, systemdEscape(bin), systemdEscape("HARMONIA_HOME="+dataDir))
 	p := unitPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return nil, err

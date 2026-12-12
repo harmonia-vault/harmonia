@@ -42,11 +42,15 @@ describe("中继接口", () => {
     expect(((await gone.json()) as { error: string }).error).toBe("not_found");
   });
 
-  it("推送令牌失效时答复 not_found 并删除登记；暂时失败答复 internal", async () => {
-    const { state, call } = setup();
+  it("推送令牌失效时答复 not_found 并删除登记；暂时失败答复 internal 且不吞后续通知", async () => {
+    const { sent, state, call } = setup();
     const { handle } = (await (await call("POST", "/api/v1/registrations", { platform: "android", token: "tok" })).json()) as { handle: string };
     state.result = "failed";
     expect((await call("POST", "/api/v1/notify", { type: "approval" }, handle)).status).toBe(503);
+    // 发送失败后 10 秒内重试同一类通知不应被合并吞掉。
+    state.result = "ok";
+    expect((await call("POST", "/api/v1/notify", { type: "approval" }, handle)).status).toBe(200);
+    expect(sent).toHaveLength(2);
     state.result = "gone";
     expect((await call("POST", "/api/v1/notify", { type: "pairing" }, handle)).status).toBe(404);
     expect((await call("PUT", "/api/v1/registration", { token: "x" }, handle)).status).toBe(404);

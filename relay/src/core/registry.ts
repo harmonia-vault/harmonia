@@ -36,7 +36,7 @@ export function parseRegistration(body: Record<string, unknown>, platform: unkno
   return { platform, token, apnsEnv: null };
 }
 
-type Row = { handle_hash: string; platform: Platform; token: string; apns_env: ApnsEnv | null };
+type Row = { handle_hash: string; platform: Platform; token: string; apns_env: ApnsEnv | null; refreshed_at: number };
 
 export class Registry {
   constructor(
@@ -47,15 +47,15 @@ export class Registry {
 
   /** 新登记，返回句柄。net 是请求方网络的标识，用于限流。 */
   async register(reg: Registration, net: string): Promise<string> {
-    this.sweep();
-    const wait =
-      this.wait(`register-min:${net}`, MINUTE, LIMITS.registerPerMinute) ||
-      this.wait(`register-day:${net}`, DAY, LIMITS.registerPerDay);
-    if (wait) throw rateLimited("登记太频繁，请稍后再试。", wait);
     const handle = randomB64(32);
-    const now = this.now();
     const hash = await sha256(handle);
+    this.sweep();
     this.sql.transaction(() => {
+      const wait =
+        this.wait(`register-min:${net}`, MINUTE, LIMITS.registerPerMinute) ||
+        this.wait(`register-day:${net}`, DAY, LIMITS.registerPerDay);
+      if (wait) throw rateLimited("登记太频繁，请稍后再试。", wait);
+      const now = this.now();
       this.add(`register-min:${net}`, MINUTE);
       this.add(`register-day:${net}`, DAY);
       this.sql.run(
@@ -93,23 +93,35 @@ export class Registry {
    * 超出每天或全局上限时抛 rate_limited。允许发送时计入各项计数。
    */
   async claim(handle: string, type: NotifyType): Promise<{ hash: string; reg: Registration } | null> {
-    const row = await this.find(handle);
-    const merge = `last:${row.handle_hash}:${type}`;
-    if (this.wait(merge, LIMITS.mergeMs, 1)) return null;
-    const day = `day:${row.handle_hash}`;
-    const wait = this.wait(day, DAY, LIMITS.perHandleDay) || this.wait("global", MINUTE, this.globalPerMinute);
-    if (wait) throw rateLimited("通知太多，这次没有发送。", wait);
-    this.sql.transaction(() => {
+    const hash = await sha256(handle);
+    this.sweep();
+    return this.sql.transaction(() => {
+      const row = this.findByHash(hash);
+      const merge = `last:${row.handle_hash}:${type}`;
+      if (this.wait(merge, LIMITS.mergeMs, 1)) return null;
+      const day = `day:${row.handle_hash}`;
+      const wait = this.wait(day, DAY, LIMITS.perHandleDay) || this.wait("global", MINUTE, this.globalPerMinute);
+      if (wait) throw rateLimited("通知太多，这次没有发送。", wait);
       this.add(merge, LIMITS.mergeMs);
       this.add(day, DAY);
       this.add("global", MINUTE);
+      return { hash: row.handle_hash, reg: { platform: row.platform, token: row.token, apnsEnv: row.apns_env } };
     });
-    return { hash: row.handle_hash, reg: { platform: row.platform, token: row.token, apnsEnv: row.apns_env } };
   }
 
-  /** 推送令牌被 APNs / FCM 判定失效：删除这条登记。 */
-  forget(hash: string): void {
-    this.sql.run(`DELETE FROM registrations WHERE handle_hash = ?`, hash);
+  /** 发送失败时回退 10 秒合并窗口，避免后续通知被静默吞掉。 */
+  unclaimMerge(hash: string, type: NotifyType): void {
+    this.sql.run(`DELETE FROM counters WHERE key = ?`, `last:${hash}:${type}`);
+  }
+
+  /** 推送令牌被 APNs / FCM 判定失效：传入 token 时仅当仍为旧值才删除，避免误删并发刚刷新的新令牌。 */
+  forget(hash: string, token?: string): boolean {
+    return this.sql.transaction(() => {
+      const cur = one<{ token: string }>(this.sql, `SELECT token FROM registrations WHERE handle_hash = ?`, hash);
+      if (!cur || (token !== undefined && cur.token !== token)) return false;
+      this.sql.run(`DELETE FROM registrations WHERE handle_hash = ?`, hash);
+      return true;
+    });
   }
 
   /** 每小时最多一次：删除久未确认的登记和过期的计数。 */
@@ -124,10 +136,17 @@ export class Registry {
     });
   }
 
-  private async find(handle: string): Promise<Row> {
-    const row = one<Row>(this.sql, `SELECT * FROM registrations WHERE handle_hash = ?`, await sha256(handle));
-    if (!row) throw notFound("没有这个登记，请重新登记。");
+  private findByHash(hash: string): Row {
+    const row = one<Row>(this.sql, `SELECT * FROM registrations WHERE handle_hash = ?`, hash);
+    if (!row || row.refreshed_at < this.now() - LIMITS.idleMs) {
+      if (row) this.sql.run(`DELETE FROM registrations WHERE handle_hash = ?`, hash);
+      throw notFound("没有这个登记，请重新登记。");
+    }
     return row;
+  }
+
+  private async find(handle: string): Promise<Row> {
+    return this.findByHash(await sha256(handle));
   }
 
   /** 固定窗口计数：已达上限时返回还要等的毫秒数，否则返回 0。只读。 */

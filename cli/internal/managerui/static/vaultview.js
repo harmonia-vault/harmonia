@@ -1,6 +1,6 @@
 // 变量库详情：变量表格，添加、编辑、导入、复制和删除都在这里。
 import { call } from './api.js';
-import { confirmBox, glyph, h, iconButton, labeled, mount, run, toast } from './dom.js';
+import { confirmBox, copyText, glyph, h, iconButton, labeled, mount, run, toast } from './dom.js';
 import { icon } from './icons.js';
 import { copyDialog, importDialog, nameDialog, varDialog } from './dialogs.js';
 
@@ -24,10 +24,11 @@ export function vaultView(ctx, vaultId) {
 
   async function load() {
     vars = (await call('/api/vars/list', { vault: vaultId })).vars;
-    const have = new Set(vars.map((v) => v.name));
-    for (const n of [...picked]) if (!have.has(n)) picked.delete(n);
+    const byName = new Map(vars.map((v) => [v.name, v]));
+    for (const n of [...picked]) if (!byName.has(n)) picked.delete(n);
     for (const n of [...shown.keys()]) {
-      if (!have.has(n)) shown.delete(n);
+      const cur = byName.get(n);
+      if (!cur || cur.broken) shown.delete(n);
       else shown.set(n, await value(n));
     }
   }
@@ -88,7 +89,7 @@ export function vaultView(ctx, vaultId) {
 
   function copyValue(name, btn) {
     run(btn, '', null, async () => {
-      await navigator.clipboard.writeText(await value(name));
+      await copyText(() => value(name));
       toast(`已复制 ${name} 的值。用完后请清空剪贴板。`);
     });
   }
@@ -118,11 +119,22 @@ export function vaultView(ctx, vaultId) {
         iconButton('edit', `编辑 ${name}`, { onclick: async () => { if (await varDialog(vaultId, v)) ctx.reload(); } })));
   }
 
-  function render() {
+  // 保持筛选输入框实例不变，避免输入筛选词或后台刷新时打断中文输入法（IME）和光标位置。
+  const search = h('input', { type: 'search', 'aria-label': '按名称或备注筛选', spellcheck: false });
+  const searchBox = h('label', { class: 'search' }, icon('search', 16), search);
+  const headSlot = h('div', { class: 'slot' });
+  const barSlot = h('div', { class: 'slot' });
+  const bodySlot = h('div', { class: 'slot' });
+  let mounted = false;
+
+  search.oninput = () => {
+    filter = search.value;
+    renderBody();
+  };
+
+  function renderBody() {
     const v = vault();
     if (!v) return;
-    // 重画后把光标还给筛选框：输入筛选词和其他设备的修改都会触发重画。
-    const typing = main.contains(document.activeElement) && document.activeElement.type === 'search';
     const q = filter.toLowerCase();
     const visible = vars.filter((x) => x.name.toLowerCase().includes(q) || x.note.toLowerCase().includes(q));
     const all = h('input', { type: 'checkbox', 'aria-label': '全选', checked: visible.length > 0 && visible.every((x) => picked.has(x.name)) });
@@ -133,28 +145,7 @@ export function vaultView(ctx, vaultId) {
       }
       render();
     };
-    const search = h('input', { type: 'search', placeholder: `在 ${vars.length} 个变量里按名称或备注筛选`, value: filter, 'aria-label': '按名称或备注筛选', spellcheck: false });
-    search.oninput = () => {
-      filter = search.value;
-      render();
-    };
-    const others = ctx.vaults().length > 1;
-    mount(main,
-      h('header', { class: 'env-head' },
-        h('div', { class: 'env-title' }, h('span', { class: 'kind' }, icon('vault', 16), '变量库'), h('h1', { text: v.name }),
-          iconButton('edit', '变量库改名', { onclick: rename }),
-          iconButton('trash', '删除变量库', { onclick: remove })),
-        h('ul', { class: 'facts' },
-          h('li', {}, icon('key', 16), h('b', { text: String(v.count) }), ' 个变量'),
-          h('li', { title: v.envs.join('、') || '还没有环境引用它' }, icon('layers', 16), v.envs.length ? [h('b', { text: String(v.envs.length) }), ' 个环境引用'] : '没有环境引用'))),
-      picked.size
-        ? h('div', { class: 'bar picked' }, h('b', { text: `已选 ${picked.size} 个` }),
-          labeled('copy', '复制到其他变量库', { class: 'small', disabled: !others, title: others ? null : '需要先有另一个变量库', onclick: async () => { if (await copyDialog(v, [...picked], ctx.vaults())) { picked.clear(); ctx.reload(); } } }),
-          labeled('trash', '删除所选', { class: 'small danger', onclick: deletePicked }),
-          h('button', { type: 'button', class: 'ghost small', text: '取消选择', onclick: () => { picked.clear(); render(); } }))
-        : h('div', { class: 'bar' }, h('label', { class: 'search' }, icon('search', 16), search),
-          labeled('upload', '批量导入', { onclick: () => openImport() }),
-          labeled('plus', '添加变量', { class: 'primary', onclick: openAdd })),
+    mount(bodySlot,
       v.envs.length === 0 && h('p', { class: 'warn small', text: '还没有环境引用这个变量库，电脑拿不到其中的变量。到左侧“环境”里新建或编辑一个环境，添加对它的引用。' }),
       vars.length > 0 && h('div', { class: 'table' }, h('table', {},
         h('thead', {}, h('tr', {}, h('th', { class: 'tick' }, all), h('th', { text: '名称' }), h('th', { text: '值' }), h('th', { class: 'ops' }, h('span', { class: 'sr', text: '操作' })))),
@@ -163,7 +154,39 @@ export function vaultView(ctx, vaultId) {
         glyph('file', vars.length ? 44 : 84),
         h('span', {}, h('b', { text: vars.length ? '把 .env 文件拖到这里，批量导入' : '这个变量库还没有变量' }),
           h('span', { text: vars.length ? '也可以点这里粘贴内容。写入前会先列出新增和修改的变量，由你确认。' : '把 .env 文件拖到这里，或点这里粘贴内容，一次导入一批；也可以用右上角的“添加变量”逐个添加。' }))));
-    if (typing && search.isConnected) search.focus();
+  }
+
+  function render() {
+    const v = vault();
+    if (!v) return;
+    const others = ctx.vaults().length > 1;
+    if (!mounted || !headSlot.isConnected) {
+      mount(main, headSlot, barSlot, bodySlot);
+      mounted = true;
+    }
+    mount(headSlot,
+      h('header', { class: 'env-head' },
+        h('div', { class: 'env-title' }, h('span', { class: 'kind' }, icon('vault', 16), '变量库'), h('h1', { text: v.name }),
+          iconButton('edit', '变量库改名', { onclick: rename }),
+          iconButton('trash', '删除变量库', { onclick: remove })),
+        h('ul', { class: 'facts' },
+          h('li', {}, icon('key', 16), h('b', { text: String(v.count) }), ' 个变量'),
+          h('li', { title: v.envs.join('、') || '还没有环境引用它' }, icon('layers', 16), v.envs.length ? [h('b', { text: String(v.envs.length) }), ' 个环境引用'] : '没有环境引用'))));
+    search.placeholder = `在 ${vars.length} 个变量里按名称或备注筛选`;
+    if (search.value !== filter) search.value = filter;
+    if (picked.size) {
+      mount(barSlot,
+        h('div', { class: 'bar picked' }, h('b', { text: `已选 ${picked.size} 个` }),
+          labeled('copy', '复制到其他变量库', { class: 'small', disabled: !others, title: others ? null : '需要先有另一个变量库', onclick: async () => { if (await copyDialog(v, [...picked], ctx.vaults())) { picked.clear(); ctx.reload(); } } }),
+          labeled('trash', '删除所选', { class: 'small danger', onclick: deletePicked }),
+          h('button', { type: 'button', class: 'ghost small', text: '取消选择', onclick: () => { picked.clear(); render(); } })));
+    } else if (!searchBox.isConnected) {
+      mount(barSlot,
+        h('div', { class: 'bar' }, searchBox,
+          labeled('upload', '批量导入', { onclick: () => openImport() }),
+          labeled('plus', '添加变量', { class: 'primary', onclick: openAdd })));
+    }
+    renderBody();
   }
 
   return { load, render, dropFile: (text) => openImport(text) };

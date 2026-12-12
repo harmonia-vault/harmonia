@@ -2,10 +2,6 @@ package api
 
 import (
 	"context"
-	"net/http"
-	"strings"
-
-	"github.com/coder/websocket"
 )
 
 // ManagerKey 是同步结果里的一台管理设备，写入请求为每一台各加密一份（docs/protocol.md 3.4、3.9）。
@@ -64,14 +60,7 @@ func (c *Client) CreateApproval(ctx context.Context, id, detail, payload, sig st
 // WaitApproval 保持等待连接直到请求有结果（docs/protocol.md 3.9）：连上后调用 onReady。
 // 连接意外断开时返回错误，由调用方用 ApprovalStatus 再查一次。
 func (c *Client) WaitApproval(ctx context.Context, id string, onReady func()) (Event, error) {
-	token, err := c.DeviceToken(ctx)
-	if err != nil {
-		return Event{}, err
-	}
-	wsURL := "ws" + strings.TrimPrefix(c.Base, "http") + "/api/v1/approvals/" + id + "/events"
-	h := http.Header{}
-	h.Set("authorization", "Bearer "+token)
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: h, HTTPClient: c.HTTP})
+	conn, err := c.dialWS(ctx, "/api/v1/approvals/"+id+"/events")
 	if err != nil {
 		return Event{}, err
 	}

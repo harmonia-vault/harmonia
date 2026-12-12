@@ -182,21 +182,32 @@ mixin VaultApprovals {
   /// 解开写入请求里加密给这台手机的内容，核对请求 ID 和变量与请求一致。
   List<ApprovalWrite> approvalWrites(ApprovalRequest a) {
     const bad = '写入内容和请求不一致，服务器上的数据可能有误，请拒绝这个请求。';
-    final copies = ((jsonDecode(a.payload) as Map)['sealed'] as List).cast<Map>();
-    final mine = copies.where((c) => c['managerId'] == config!.deviceId).firstOrNull;
-    if (mine == null) throw VaultException('这个请求没有加密给这台手机，请在其他管理设备上处理，或让电脑同步后重新发起。');
     final Map<String, dynamic> content;
     try {
+      final copies = ((jsonDecode(a.payload) as Map)['sealed'] as List).cast<Map>();
+      final mine = copies.where((c) => c['managerId'] == config!.deviceId).firstOrNull;
+      if (mine == null) throw VaultException('这个请求没有加密给这台手机，请在其他管理设备上处理，或让电脑同步后重新发起。');
       content = (jsonDecode(utf8.decode(crypto.open(boxKey!, unb64(mine['sealed'] as String)))) as Map)
           .cast<String, dynamic>();
-    } on Exception {
+    } on VaultException {
+      rethrow;
+    } catch (_) {
       throw VaultException(bad);
     }
     if (content['requestId'] != a.id) throw VaultException(bad);
-    final writes = [
-      for (final s in (content['set'] as List).cast<Map>())
-        ApprovalWrite(ApprovalItem.fromJson(s.cast<String, dynamic>()), (s['plain'] as Map).cast<String, dynamic>()),
-    ];
+    final List<ApprovalWrite> writes;
+    try {
+      final rawSet = content['set'];
+      if (rawSet != null && rawSet is! List) throw VaultException(bad);
+      writes = [
+        for (final s in ((rawSet as List?) ?? const []).cast<Map>())
+          ApprovalWrite(ApprovalItem.fromJson(s.cast<String, dynamic>()), (s['plain'] as Map).cast<String, dynamic>()),
+      ];
+    } on VaultException {
+      rethrow;
+    } catch (_) {
+      throw VaultException(bad);
+    }
     String key(ApprovalItem i) => '${i.envId}\n${i.name}\n${i.vaultId}';
     final want = a.items.map(key).toList()..sort();
     final got = writes.map((w) => key(w.item)).toList()..sort();

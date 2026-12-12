@@ -52,21 +52,40 @@ function snapshot(deps: Deps, d: Device, since: number): Record<string, unknown>
     const localIds = localVaults.map((v) => v.id);
     // 能看到的变量范围变了（授权、引用变化）时下发完整列表，客户端据此替换缓存（docs/protocol.md 3.4）。
     const full = since === 0 || (d.kind === "client" && d.visibility_seq > since);
-    const marks = localIds.map(() => "?").join(",");
-    const vars = localIds.length
-      ? sql.all<VarRow>(
+    // Cloudflare DO SQLite 单条语句最多 100 个绑定参数；管理设备查全量，客户端按 ≤90 个变量库分批查。
+    const vars: VarRow[] = [];
+    if (local === null) {
+      vars.push(
+        ...sql.all<VarRow>(
           full
-            ? `SELECT vault_id, name, value, key_version, deleted, seq FROM variables WHERE deleted = 0 AND vault_id IN (${marks}) ORDER BY seq`
-            : `SELECT vault_id, name, value, key_version, deleted, seq FROM variables WHERE seq > ? AND vault_id IN (${marks}) ORDER BY seq`,
-          ...(full ? localIds : [since, ...localIds]),
-        )
-      : [];
+            ? `SELECT vault_id, name, value, key_version, deleted, seq FROM variables WHERE deleted = 0 ORDER BY seq`
+            : `SELECT vault_id, name, value, key_version, deleted, seq FROM variables WHERE seq > ? ORDER BY seq`,
+          ...(full ? [] : [since]),
+        ),
+      );
+    } else if (localIds.length > 0) {
+      for (let i = 0; i < localIds.length; i += 90) {
+        const chunk = localIds.slice(i, i + 90);
+        const marks = chunk.map(() => "?").join(",");
+        vars.push(
+          ...sql.all<VarRow>(
+            full
+              ? `SELECT vault_id, name, value, key_version, deleted, seq FROM variables WHERE deleted = 0 AND vault_id IN (${marks}) ORDER BY seq`
+              : `SELECT vault_id, name, value, key_version, deleted, seq FROM variables WHERE seq > ? AND vault_id IN (${marks}) ORDER BY seq`,
+            ...(full ? chunk : [since, ...chunk]),
+          ),
+        );
+      }
+      if (localIds.length > 90) vars.sort((a, b) => a.seq - b.seq);
+    }
+    const localSet = new Set(localIds);
     const envelopes = localIds.length
-      ? sql.all<{ vault_id: string; key_version: number; sealed: string; sig: string }>(
-          `SELECT vault_id, key_version, sealed, sig FROM envelopes WHERE recipient = ? AND vault_id IN (${marks})`,
-          d.id,
-          ...localIds,
-        )
+      ? sql
+          .all<{ vault_id: string; key_version: number; sealed: string; sig: string }>(
+            `SELECT vault_id, key_version, sealed, sig FROM envelopes WHERE recipient = ?`,
+            d.id,
+          )
+          .filter((e) => localSet.has(e.vault_id))
       : [];
     const referenced = new Set(envs.flatMap((e) => e.refs.map((r) => r.vaultId)));
     const out: Record<string, unknown> = {

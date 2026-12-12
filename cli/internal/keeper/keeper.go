@@ -267,9 +267,40 @@ func (k *keeper) tick(ctx context.Context) {
 	}
 }
 
+// reconcileRemote 核对本机持有的授权是否仍在服务端生效（断网期间推送丢失时清理已结束授权）。
+func (k *keeper) reconcileRemote(ctx context.Context) error {
+	before := k.store.IDs()
+	if len(before) == 0 {
+		return nil
+	}
+	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	list, err := k.hooks.Authorizations(rctx)
+	if err != nil {
+		return err
+	}
+	active := make(map[string]bool, len(list))
+	for _, a := range list {
+		active[a.ID] = true
+	}
+	for _, id := range before {
+		if !active[id] {
+			k.store.End(id)
+		}
+	}
+	return nil
+}
+
 // listen 保持推送连接：手机上结束授权、授权因变量或环境变化结束时丢掉它；设备被撤销时丢掉全部并退出。
 func (k *keeper) listen(ctx context.Context) {
-	for ctx.Err() == nil {
+	for attempt := 0; ctx.Err() == nil; attempt++ {
+		if attempt > 0 {
+			if err := k.reconcileRemote(ctx); errors.Is(err, api.ErrRevoked) {
+				k.store.EndAll()
+				k.stop()
+				return
+			}
+		}
 		err := k.hooks.Listen(ctx, func(ev api.Event) {
 			if ev.Type == "authorization-ended" {
 				k.store.End(ev.ID)

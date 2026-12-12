@@ -13,6 +13,7 @@ import {
 } from "./context";
 import { insertEnvelopes, parseEnvelopes, requireAllVaults, verifyCert } from "./keys";
 import {
+  b64,
   bad,
   bin,
   conflict,
@@ -23,8 +24,10 @@ import {
   randomB64,
   recoveryAuthMsg,
   rootRecoveryMsg,
+  sha256,
   str,
   unauthorized,
+  utf8,
   verifyEd25519,
 } from "./util";
 
@@ -95,6 +98,12 @@ export function recoveryRoutes(app: Hono, deps: Deps) {
     const platform = label(d.platform, "平台");
     const now = deps.now();
     sql.transaction(() => {
+      const rec = one<{ expires_at: number }>(
+        sql,
+        `SELECT expires_at FROM sessions WHERE token_hash = ? AND kind = 'recovery'`,
+        s.tokenHash,
+      );
+      if (!rec || rec.expires_at <= now) throw unauthorized("恢复已过期，请重新输入恢复码。");
       if (deviceById(sql, deviceId)) throw conflict("设备已存在。");
       requireAllVaults(sql, envelopes);
       sql.run(
@@ -124,20 +133,44 @@ export function recoveryRoutes(app: Hono, deps: Deps) {
     const body = await readJson(c);
     const key = str(body.idempotencyKey, "操作编号", 64);
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(key)) throw bad("操作编号格式不对。");
-    const done = one<{ response: string }>(sql, `SELECT response FROM idempotency WHERE device_id = ? AND key = ?`, d.id, key);
-    if (done) return c.json(JSON.parse(done.response));
     const generation = decimal(body.generation, "恢复代际");
     const signPub = bin(body.signPub, "恢复签名公钥", 32);
     const boxPub = bin(body.boxPub, "恢复加密公钥", 32);
     const re = obj(body.rootEnvelope, "恢复封装");
     const rootSealed = bin(re.sealed, "恢复封装内容", 80);
     const rootSig = bin(re.sig, "恢复封装签名", 64);
+    const reqHash = b64(await sha256(utf8(JSON.stringify([generation, signPub, boxPub, rootSealed, rootSig]))));
+    const prev = one<{ request_hash: string; response: string }>(
+      sql,
+      `SELECT request_hash, response FROM idempotency WHERE device_id = ? AND key = ?`,
+      d.id,
+      key,
+    );
+    if (prev) {
+      if (prev.request_hash && prev.request_hash !== reqHash) {
+        throw conflict("这个操作编号已用于其他恢复码，请重新发起更换。");
+      }
+      return c.json(JSON.parse(prev.response));
+    }
     if (!(await verifyEd25519(signPub, await rootRecoveryMsg(generation, rootSealed), rootSig))) {
       throw bad("新恢复码的签名无效。");
     }
     const envelopes = await parseEnvelopes(a.root_pub, "recovery", body.envelopes);
     const response = { state: "complete", generation: String(generation) };
-    sql.transaction(() => {
+    let changed = false;
+    const out = sql.transaction(() => {
+      const done = one<{ request_hash: string; response: string }>(
+        sql,
+        `SELECT request_hash, response FROM idempotency WHERE device_id = ? AND key = ?`,
+        d.id,
+        key,
+      );
+      if (done) {
+        if (done.request_hash && done.request_hash !== reqHash) {
+          throw conflict("这个操作编号已用于其他恢复码，请重新发起更换。");
+        }
+        return JSON.parse(done.response) as typeof response;
+      }
       const cur = requireInitialized(sql);
       if (generation !== cur.recovery_generation + 1) throw conflict("恢复码已被更换过，请同步后重试。");
       requireAllVaults(sql, envelopes);
@@ -156,16 +189,19 @@ export function recoveryRoutes(app: Hono, deps: Deps) {
       sql.run(`DELETE FROM sessions WHERE kind = 'recovery'`);
       sql.run(`DELETE FROM challenges WHERE kind = 'recovery'`);
       sql.run(
-        `INSERT INTO idempotency (device_id, key, request_hash, response, created_at) VALUES (?, ?, '', ?, ?)`,
+        `INSERT INTO idempotency (device_id, key, request_hash, response, created_at) VALUES (?, ?, ?, ?, ?)`,
         d.id,
         key,
+        reqHash,
         JSON.stringify(response),
         deps.now(),
       );
       bump(sql);
+      changed = true;
+      return response;
     });
-    deps.notifier.send("all", { type: "changed", seq: headSeq(sql) });
-    return c.json(response);
+    if (changed) deps.notifier.send("all", { type: "changed", seq: headSeq(sql) });
+    return c.json(out);
   });
 
   app.get("/api/v1/recovery/rotate/:key", async (c) => {

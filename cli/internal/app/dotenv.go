@@ -16,6 +16,8 @@ type ParseError struct {
 // 双引号（\n、\t、\"、\\、\$ 转义）和跨行的引号值。同名变量以后出现的为准。names 按首次出现的顺序排列。
 func ParseDotenv(text string) (vars map[string]string, names []string, errs []ParseError) {
 	vars = map[string]string{}
+	names = []string{}
+	errs = []ParseError{}
 	text = strings.ReplaceAll(strings.TrimPrefix(text, "\xEF\xBB\xBF"), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 	for i := 0; i < len(lines); i++ {

@@ -23,7 +23,7 @@ import { network } from "./net";
 import { sendRequestNotifications } from "./push";
 import { parseGrants, writeGrants } from "./grants";
 import { APPROVAL_KEY, approvalLeft, checkApprovalWaiters } from "./approvals";
-import { ApiError, bad, bin, conflict, id, label, notFound, randomB64, rateLimited } from "./util";
+import { bad, bin, conflict, id, label, notFound, randomB64, rateLimited } from "./util";
 
 type Pairing = {
   id: string;
@@ -150,12 +150,6 @@ export function pairingRoutes(app: Hono, deps: Deps) {
     sweep(deps);
     const block = one<{ until: number }>(sql, `SELECT until FROM pairing_blocks WHERE ip = ?`, net);
     if (block) throw rateLimited("这个网络暂时不能发起配对，请稍后再试。", block.until - deps.now(), "pairing_blocked");
-    const waiting = sql
-      .all<{ id: string; ip: string }>(`SELECT id, ip FROM pairings WHERE status = 'pending'`)
-      .filter((p) => network(p.ip) === net && deps.waiters.waiting(p.id)).length;
-    if (waiting >= PER_NETWORK) {
-      throw rateLimited("这个网络已经有两个配对请求在等待批准，请先在管理设备上处理，或在发起的设备上取消。", 60_000);
-    }
     const body = await readJson(c);
     const rootPub = bin(body.rootPub, "账号公钥", 32);
     if (typeof body.canManage !== "boolean") throw bad("canManage 字段格式不对。");
@@ -170,19 +164,24 @@ export function pairingRoutes(app: Hono, deps: Deps) {
     const withCode = body.code !== undefined && body.code !== null && body.code !== "";
     const codeHash = withCode ? await checkPairingCode(deps, codeNet, body.code) : null;
     const authorized = codeHash ? 1 : 0;
+    const waiting = sql
+      .all<{ id: string; ip: string }>(`SELECT id, ip FROM pairings WHERE status = 'pending'`)
+      .filter((p) => network(p.ip) === net).length;
+    if (waiting >= PER_NETWORK) {
+      throw rateLimited("这个网络已经有两个配对请求在等待批准，请先在管理设备上处理，或在发起的设备上取消。", 60_000);
+    }
     const pending = one<{ n: number }>(
       sql,
       `SELECT COUNT(*) AS n FROM pairings WHERE status = 'pending' AND authorized = ?`,
       authorized,
     )!.n;
     if (authorized && pending >= MAX_AUTHORIZED) {
-      throw new ApiError(429, "rate_limited", "用配对码发起的请求太多，请先在管理设备上处理等待中的请求。");
+      throw rateLimited("用配对码发起的请求太多，请先在管理设备上处理等待中的请求。", 60_000);
     }
     if (!authorized && pending >= MAX_ANONYMOUS) {
-      throw new ApiError(
-        429,
-        "rate_limited",
+      throw rateLimited(
         "这个账号等待批准的请求太多。请在管理设备的“设备 → 添加设备”中生成配对码，用配对码发起。",
+        60_000,
       );
     }
     const secret = randomB64(32);

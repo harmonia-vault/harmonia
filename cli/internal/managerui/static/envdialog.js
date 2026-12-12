@@ -36,12 +36,15 @@ export function envDialog(vaults, env) {
       picked: new Set(r.scope === 'pick' ? r.items.map((i) => i.name) : []),
       as: new Map(r.items.filter((i) => i.as).map((i) => [i.name, i.as])),
       wanted: r.items.map((i) => i.name),
+      rawItems: r.items,
     }));
     const list = h('div', { class: 'ref-edit' });
     const adder = h('div', { class: 'bar' });
     const preview = h('div', { class: 'preview' });
     const error = h('p', { class: 'error', role: 'alert' });
-    const submit = h('button', { class: 'primary', type: 'submit', text: env ? '保存' : '新建' });
+    let ready = refs.every((r) => r.missing);
+    let previewSeq = 0;
+    const submit = h('button', { class: 'primary', type: 'submit', text: env ? '保存' : '新建', disabled: !ready });
     const vaultName = (id) => vaults.find((v) => v.id === id)?.name;
     let timer = 0;
 
@@ -54,6 +57,7 @@ export function envDialog(vaults, env) {
 
     function payload() {
       return refs.map((r) => {
+        if (r.missing) return { vaultId: r.vaultId, scope: r.scope, items: r.rawItems };
         const rename = (n) => (r.as.get(n)?.trim() ? { name: n, as: r.as.get(n).trim() } : { name: n });
         const items = r.scope === 'pick'
           ? r.names.filter((n) => r.picked.has(n)).map(rename)
@@ -63,7 +67,11 @@ export function envDialog(vaults, env) {
     }
 
     function badNames() {
-      return refs.flatMap((r) => [...r.as.values()].map((a) => a.trim()).filter((a) => a && !NAME_RE.test(a)));
+      return refs.flatMap((r) => {
+        if (r.missing) return [];
+        const active = r.scope === 'all' ? r.names : r.names.filter((n) => r.picked.has(n));
+        return active.map((n) => (r.as.get(n) ?? '').trim()).filter((a) => a && !NAME_RE.test(a));
+      });
     }
 
     function schedule() {
@@ -72,6 +80,11 @@ export function envDialog(vaults, env) {
     }
 
     async function updatePreview() {
+      if (!ready) {
+        submit.disabled = true;
+        return;
+      }
+      const seq = ++previewSeq;
       const bad = badNames();
       if (bad.length) {
         submit.disabled = true;
@@ -79,6 +92,7 @@ export function envDialog(vaults, env) {
       }
       try {
         const { items, shadowed, duplicates } = await call('/api/envs/preview', { refs: payload() });
+        if (seq !== previewSeq) return;
         submit.disabled = duplicates.length > 0;
         mount(preview,
           duplicates.length > 0
@@ -86,6 +100,7 @@ export function envDialog(vaults, env) {
             : h('p', { class: 'mute', text: `保存后这个环境里有 ${items.length} 个变量。` }),
           shadowed.length > 0 && h('p', { class: 'warn small', text: `被遮住的同名变量：${shadowed.map((s) => s.name).join('、')}（排在前面的引用优先）。` }));
       } catch (e) {
+        if (seq !== previewSeq) return;
         if (!e.fatal) mount(preview, h('p', { class: 'error', text: e.message }));
       }
     }
@@ -150,6 +165,7 @@ export function envDialog(vaults, env) {
     (async () => {
       try {
         await Promise.all(refs.map(loadNames));
+        ready = true;
       } catch (e) {
         error.textContent = e.message;
       }
@@ -161,6 +177,12 @@ export function envDialog(vaults, env) {
       class: 'stack',
       onsubmit: (ev) => {
         ev.preventDefault();
+        if (!ready) return;
+        const bad = badNames();
+        if (bad.length) {
+          error.textContent = `新的名字只能包含字母、数字和下划线，不能以数字开头：${bad.join('、')}`;
+          return;
+        }
         run(submit, '正在保存……', error, async () => {
           const body = { name: nameIn.value, refs: payload() };
           const id = env ? (await call('/api/envs/save', { env: env.id, ...body }), env.id) : (await call('/api/envs/create', body)).id;

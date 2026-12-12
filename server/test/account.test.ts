@@ -121,4 +121,38 @@ describe("注册与查询账号", () => {
     const r = await s.call("POST", "/api/v1/register/verify", { body: { email, flow, code: s.lastCode("verification") } });
     expect(r.json.message).toContain("失效");
   });
+
+  it("关闭注册时，重置后的账号未一次完成注册也能再次重试，且限流不作废已发验证码", async () => {
+    const s = new TestServer();
+    const ip = "198.51.100.9";
+    const a = await TestAccount.create(s, "reset-retry@example.com");
+    const { flow: resetFlow } = await s.ok("POST", "/api/v1/account-reset/request", { body: { email: a.email } });
+    await s.ok("POST", "/api/v1/account-reset/complete", {
+      body: { email: a.email, flow: resetFlow, code: s.lastCode("reset") },
+    });
+    const first = await s.ok("POST", "/api/v1/register", { body: { email: a.email }, ip });
+    const firstCode = s.lastCode("verification");
+    // 60 秒内同网络重复注册触发 429，但之前发出的验证码不能被清空。
+    const limited = await s.call("POST", "/api/v1/register", { body: { email: a.email }, ip });
+    expect([limited.status, limited.json.error]).toEqual([429, "rate_limited"]);
+    // 过 60 秒后再次注册不会被误拒为 403，且如果直接用第一次验证码验证也能成功。
+    s.clock += 61_000;
+    const second = await s.ok("POST", "/api/v1/register", { body: { email: a.email }, ip: "198.51.100.10" });
+    expect(second.accountId).toBe(first.accountId);
+    // 不同网络的流程互不影响：第一次的验证码仍然有效。
+    await s.ok("POST", "/api/v1/register/verify", {
+      body: { email: a.email, flow: first.flow, code: firstCode },
+    });
+  });
+
+  it("邮箱入口校验 HTTP 方法且 base64url 长度 mod 4 === 1 返回 400 而非 500", async () => {
+    const s = new TestServer();
+    expect((await s.call("GET", "/api/v1/register?email=x@example.com")).status).toBe(404);
+    const a = await TestAccount.create(s, "b64@example.com");
+    const bad = await s.call("POST", "/api/v1/auth/device-session", {
+      headers: { "x-harmonia-account": a.accountId },
+      body: { deviceId: a.phone.id, nonce: "abc", signature: "A" },
+    });
+    expect([bad.status, bad.json.error]).toEqual([400, "invalid_request"]);
+  });
 });

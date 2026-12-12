@@ -261,6 +261,20 @@ void main() {
       ),
       throwsA(isA<VaultException>()),
     );
+    // 仅删除变量的请求：兼容 set 为 null 或空列表，且旧缓存缺 shellEnabled 时不崩溃。
+    final delOnly = request(
+      {'kind': 'write', 'items': [], 'delete': [item('env', 'LLM_KEY')]},
+      payload: jsonEncode({
+        'sealed': [
+          {
+            'managerId': 'phone',
+            'sealed': b64(crypto.seal(Uint8List.fromList(utf8.encode(jsonEncode({'requestId': 'req-1', 'set': null}))), vault.boxKey!.pub)),
+          },
+        ],
+      }),
+    );
+    expect(vault.approvalWrites(delOnly), isEmpty);
+    expect(vault.devices.first.shellEnabled, isFalse);
   });
 
   test('有效时长和授权范围的选择', () {

@@ -104,14 +104,23 @@ class _PinDialogState extends State<_PinDialog> {
   Future<void> _submit() async {
     if (_pin.text.isEmpty || _busy) return;
     setState(() => _busy = true);
-    final r = await AppScope.of(context).identity.keyring.unlock(_pin.text);
-    if (!mounted) return;
-    if (r.ok) return Navigator.pop(context, r.key);
-    _pin.clear();
-    setState(() {
-      _busy = false;
-      _error = pinErrorText(r);
-    });
+    try {
+      final r = await AppScope.of(context).identity.keyring.unlock(_pin.text);
+      if (!mounted) return;
+      if (r.ok) return Navigator.pop(context, r.key);
+      _pin.clear();
+      setState(() {
+        _busy = false;
+        _error = pinErrorText(r);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      _pin.clear();
+      setState(() {
+        _busy = false;
+        _error = '无法验证 PIN，请稍后重试。';
+      });
+    }
   }
 
   @override
@@ -234,7 +243,17 @@ class _LockPageState extends State<LockPage> {
     if (_busy || !widget.c.foreground) return;
     final generation = widget.c.lockGeneration;
     setState(() => _busy = true);
-    final key = await widget.c.identity.unlockWithBio('解锁 Harmonia');
+    Uint8List? key;
+    try {
+      key = await widget.c.identity.unlockWithBio('解锁 Harmonia');
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = '生物识别验证失败，请改用 PIN 解锁。';
+      });
+      return;
+    }
     if (!_acceptResult(generation, key)) return;
     if (key != null) return _done(key);
     final bio = await widget.c.identity.bioEnabled();
@@ -249,7 +268,18 @@ class _LockPageState extends State<LockPage> {
     if (_pin.text.isEmpty || _busy || !widget.c.foreground) return;
     final generation = widget.c.lockGeneration;
     setState(() => _busy = true);
-    final r = await widget.c.identity.keyring.unlock(_pin.text);
+    PinResult r;
+    try {
+      r = await widget.c.identity.keyring.unlock(_pin.text);
+    } catch (_) {
+      if (!mounted) return;
+      _pin.clear();
+      setState(() {
+        _busy = false;
+        _error = '无法读取本机密钥，请重试；若持续失败请选择“忘记 PIN”清除本机数据后重新接入。';
+      });
+      return;
+    }
     if (!_acceptResult(generation, r.key)) return;
     if (r.ok) return _done(r.key!);
     _pin.clear();

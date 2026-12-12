@@ -88,4 +88,14 @@ func TestRemoteWriteDest(t *testing.T) {
 	if err != nil || d.ApprovalItem() != (api.ApprovalItem{EnvironmentID: "remote", Name: "NEW_ONE", VaultID: "shared"}) {
 		t.Fatalf("新增变量带变量库：%+v %v", d, err)
 	}
+
+	// 靠前环境虽包含 CreateVaults 但该变量被遮蔽时，应继续匹配后面环境里已存在的项。
+	f.cache.Environments = []api.Environment{
+		{ID: "first", Name: "靠前", Role: "rw", Active: true, Position: 0, CreateVaults: []string{"shared"}, Items: nil},
+		{ID: "second", Name: "靠后", Role: "rw", Active: true, Position: 1, CreateVaults: []string{"shared"}, Items: []api.EnvItem{{Name: "SHADOWED", VaultID: "shared", Source: "SHADOWED"}}},
+	}
+	d, err = WriteDest(f.cache, vault, "SHADOWED", 0)
+	if err != nil || d.Env == nil || d.Env.ID != "second" || d.Name != "SHADOWED" {
+		t.Fatalf("应命中后面环境已存在的项，得到 %+v %v", d, err)
+	}
 }

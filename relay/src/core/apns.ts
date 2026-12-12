@@ -56,18 +56,24 @@ export class Apns implements Sender {
   }
 
   async send(reg: Registration, msg: Message): Promise<SendResult> {
-    const { url, init } = apnsRequest(reg, msg, await this.jwt(), this.cfg.topic, this.now());
-    let res: Response;
-    try {
-      res = await this.fetcher(url, init);
-    } catch (e) {
-      console.error("APNs 请求失败", e);
-      return "failed";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { url, init } = apnsRequest(reg, msg, await this.jwt(), this.cfg.topic, this.now());
+      let res: Response;
+      try {
+        res = await this.fetcher(url, init);
+      } catch (e) {
+        console.error("APNs 请求失败", e);
+        return "failed";
+      }
+      const reason = res.status === 200 ? undefined : ((await res.json().catch(() => ({}))) as { reason?: string }).reason;
+      const { result, providerTokenBad } = classifyApns(res.status, reason);
+      if (providerTokenBad) {
+        this.token = null;
+        if (attempt === 0) continue;
+      }
+      if (result === "failed") console.error(`APNs 返回 ${res.status} ${reason ?? ""}`);
+      return result;
     }
-    const reason = res.status === 200 ? undefined : ((await res.json().catch(() => ({}))) as { reason?: string }).reason;
-    const { result, providerTokenBad } = classifyApns(res.status, reason);
-    if (providerTokenBad) this.token = null;
-    if (result === "failed") console.error(`APNs 返回 ${res.status} ${reason ?? ""}`);
-    return result;
+    return "failed";
   }
 }

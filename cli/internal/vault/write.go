@@ -146,12 +146,15 @@ func WriteDest(c *state.Cache, t Target, name string, nowMs int64) (Dest, error)
 		}
 		return Dest{}, fmt.Errorf("环境“%s”里没有 %s。新增变量需要指定变量库。%s", env.Name, name, creatableHint(c, nowMs))
 	}
-	for _, e := range writableEnvs(c, nowMs) {
+	envs := writableEnvs(c, nowMs)
+	for _, e := range envs {
 		for _, it := range e.Items {
 			if it.VaultID == t.VaultID && it.Source == name {
 				return Dest{VaultID: t.VaultID, Source: name, Env: &e, Name: it.Name}, nil
 			}
 		}
+	}
+	for _, e := range envs {
 		if slices.Contains(e.CreateVaults, t.VaultID) {
 			return Dest{VaultID: t.VaultID, Source: name, Env: &e}, nil
 		}

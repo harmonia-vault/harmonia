@@ -45,6 +45,7 @@ export function deviceRoutes(app: Hono, deps: Deps) {
     const grants = parseGrants(body.grants);
     const envelopes = await parseEnvelopes(a.root_pub, t.id, body.envelopes);
     sql.transaction(() => {
+      target(sql, t.id);
       const wanted = new Set(grants.map((g) => g.environmentId));
       for (const g of sql.all<{ environment_id: string }>(`SELECT environment_id FROM grants WHERE device_id = ?`, t.id)) {
         if (!wanted.has(g.environment_id)) sql.run(`DELETE FROM grants WHERE device_id = ? AND environment_id = ?`, t.id, g.environment_id);

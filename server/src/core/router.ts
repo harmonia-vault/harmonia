@@ -27,15 +27,15 @@ export interface Backend {
   entryLimit?(key: string): Promise<boolean>;
 }
 
-const EMAIL_ROUTES = new Set([
-  "/api/v1/register",
-  "/api/v1/register/verify",
-  "/api/v1/register/resend",
-  "/api/v1/accounts/lookup",
-  "/api/v1/account-reset/request",
-  "/api/v1/account-reset/complete",
-  "/api/v1/recovery/challenge",
-]);
+const EMAIL_ROUTES: Record<string, string> = {
+  "/api/v1/register": "POST",
+  "/api/v1/register/verify": "POST",
+  "/api/v1/register/resend": "POST",
+  "/api/v1/accounts/lookup": "GET",
+  "/api/v1/account-reset/request": "POST",
+  "/api/v1/account-reset/complete": "POST",
+  "/api/v1/recovery/challenge": "POST",
+};
 
 /** 邮箱还没有验证时也能调用的接口。 */
 const UNVERIFIED_ROUTES = new Set(["/api/v1/register/verify", "/api/v1/register/resend", "/api/v1/accounts/lookup"]);
@@ -97,7 +97,9 @@ export async function route(req: Request, backend: Backend, clientIp: string): P
       });
     }
 
-    if (EMAIL_ROUTES.has(path)) {
+    const expectedMethod = EMAIL_ROUTES[path];
+    if (expectedMethod) {
+      if (req.method !== expectedMethod) throw notFound("接口不存在。");
       const wait = config.relaxedLimits ? 0 : await directory.limit(path, clientIp, LIMITS[path] ?? 20, 60_000);
       if (wait) throw rateLimited("操作太频繁，请稍后再试。", wait);
       const body = req.method === "GET" ? null : await req.text();
@@ -111,15 +113,12 @@ export async function route(req: Request, backend: Backend, clientIp: string): P
       }
       const email = normalizeEmail(req.method === "GET" ? url.searchParams.get("email") : parsed.email);
 
-      if ((path === "/api/v1/register" && config.requireVerification) || path === "/api/v1/register/resend") {
-        await signupMailLimit(directory, clientIp);
-      }
-
       if (path === "/api/v1/register") {
         // 已验证邮箱的账号交给账号自己判断：已初始化时拒绝，未初始化时按新注册处理。
         const existing = await directory.lookup(email);
         const accountId =
           existing?.status === "active" ? existing.accountId : await directory.reserve(email, config.allowRegistration);
+        if (config.requireVerification) await signupMailLimit(directory, clientIp);
         const verify = config.requireVerification ? "1" : "0";
         const res = await backend.account(accountId).fetch(forward(req, body, { [ACCOUNT_HEADER]: accountId, [VERIFY_HEADER]: verify }));
         if (res.ok && !config.requireVerification) await activateOrWipe(backend, email, accountId);
@@ -130,6 +129,9 @@ export async function route(req: Request, backend: Backend, clientIp: string): P
       if (!entry) throw notFound("这个邮箱还没有注册。");
       if (!UNVERIFIED_ROUTES.has(path) && entry.status !== "active") {
         throw new ApiError(403, "email_unverified", "邮箱还没有验证，请先完成邮箱验证。");
+      }
+      if (path === "/api/v1/register/resend" && entry.status !== "active") {
+        await signupMailLimit(directory, clientIp);
       }
       const res = await backend.account(entry.accountId).fetch(forward(req, body, { [ACCOUNT_HEADER]: entry.accountId }));
       if (res.ok && path === "/api/v1/register/verify") await activateOrWipe(backend, email, entry.accountId);
