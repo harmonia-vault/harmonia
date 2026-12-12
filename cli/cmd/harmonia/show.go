@@ -115,7 +115,7 @@ func vaultHealth(a *app.App, cache *state.Cache, v api.Vault) (string, string) {
 	}
 	if len(broken) > 0 {
 		return fmt.Sprintf("%d 个变量解不开", len(broken)), fmt.Sprintf("变量库“%s”的变量 %s 无法解密：可以用 harmonia var rm %s <变量名> 删除，或在管理设备上重新写入",
-			v.Name, strings.Join(broken, "、"), v.Name)
+			v.Name, strings.Join(broken, "、"), vault.QuoteArg(v.Name))
 	}
 	return "正常", ""
 }
@@ -152,7 +152,7 @@ func statusProblems(a *app.App) []string {
 		}
 		sort.Strings(gone)
 		for _, name := range gone {
-			out = append(out, fmt.Sprintf("变量库“%s”里已经没有 %s，本机覆盖值不生效：用 harmonia override rm %s %s 移除", v.Name, name, v.Name, name))
+			out = append(out, fmt.Sprintf("变量库“%s”里已经没有 %s，本机覆盖值不生效：用 harmonia override rm %s %s 移除", v.Name, name, vault.QuoteArg(v.Name), name))
 		}
 	}
 	if a.Config.LastSync != 0 && time.Since(time.UnixMilli(a.Config.LastSync)) > 24*time.Hour {
@@ -271,7 +271,7 @@ func listVars(a *app.App, vaultName string, show bool) error {
 		}
 		printTable(os.Stdout, "  ", rows)
 		if len(broken) > 0 {
-			fmt.Printf("  无法解密的变量可以用 harmonia var rm %s <变量名> 删除，或用 harmonia var set 重新写入。\n", v.Name)
+			fmt.Printf("  无法解密的变量可以用 harmonia var rm %s <变量名> 删除，或用 harmonia var set 重新写入。\n", vault.QuoteArg(v.Name))
 		}
 	}
 	return nil
@@ -340,7 +340,7 @@ func listApprovalVars(v api.Vault, ov state.Overrides) {
 		rows = append(rows, []string{name, val})
 	}
 	printTable(os.Stdout, "  ", rows)
-	fmt.Printf("  用 harmonia exec --vault %s -- <命令> 运行时会请求手机批准。\n", v.Name)
+	fmt.Printf("  用 harmonia exec --vault %s -- <命令> 运行时会请求手机批准。\n", vault.QuoteArg(v.Name))
 }
 
 // approvalNote 说明 where（Shell 集成或用户环境变量）不包含没有开启本机解密的变量库，没有时返回空。

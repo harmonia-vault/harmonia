@@ -248,7 +248,7 @@ func (a *App) DeleteVariable(ctx context.Context, target, name string) error {
 		return err
 	}
 	if !vault.HasVar(v, name) {
-		return fmt.Errorf("变量库“%s”里没有 %s，运行 harmonia var list --vault %s 查看", v.Name, name, v.Name)
+		return fmt.Errorf("变量库“%s”里没有 %s，运行 harmonia var list --vault %s 查看", v.Name, name, vault.QuoteArg(v.Name))
 	}
 	if !v.LocalDecrypt {
 		if err := a.writeRemote(ctx, cache, nil, []api.ApprovalItem{{VaultID: v.ID, Name: name}}); err != nil {

@@ -17,6 +17,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/harmonia-vault/harmonia/cli/internal/app"
+	"github.com/harmonia-vault/harmonia/cli/internal/keeper"
 	"github.com/harmonia-vault/harmonia/cli/internal/service"
 	"github.com/harmonia-vault/harmonia/cli/internal/state"
 	"github.com/harmonia-vault/harmonia/cli/internal/update"
@@ -72,10 +73,27 @@ func installVersion(ctx context.Context, m *update.Manifest, logf func(string, .
 	if err := swapProgram(tmp, bin); err != nil {
 		return "", fmt.Errorf("替换程序失败：%w", err)
 	}
+	stopKeeperAfterUpgrade(logf)
 	if err := prepareUpdatedShell(ctx, bin); err != nil {
 		logf("程序已更新，但 Shell 集成尚未准备好：%v", err)
 	}
 	return bin, nil
+}
+
+// stopKeeperAfterUpgrade 在替换程序后结束旧版本遗留的保管进程，避免跨版本 IPC 字段不一致。
+func stopKeeperAfterUpgrade(logf func(string, ...any)) {
+	d, err := state.Open()
+	if err != nil {
+		return
+	}
+	ended, err := keeper.Lock(d.Path)
+	if err != nil {
+		logf("注意：没能停止升级前的临时解锁进程（%v），可运行 harmonia lock 清理。", err)
+		return
+	}
+	if len(ended) > 0 {
+		logf("已锁定升级前持有的 %d 项临时解锁，下次使用时请重新在手机上批准。", len(ended))
+	}
 }
 
 // autoUpdateOn 读取本机缓存里的“自动更新”开关（随同步更新）。

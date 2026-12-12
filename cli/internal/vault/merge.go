@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/harmonia-vault/harmonia/cli/internal/api"
@@ -174,8 +175,16 @@ func merge(c *state.Cache, k *state.DeviceKeys, picks []Pick, ov state.Overrides
 	return out, skipped, nil
 }
 
+// QuoteArg 在面向用户的命令提示中安全格式化参数：含空白或引号时加上双引号，其余原样返回。
+func QuoteArg(s string) string {
+	if s == "" || strings.ContainsAny(s, " \t\n\r\"'") {
+		return strconv.Quote(s)
+	}
+	return s
+}
+
 func brokenNote(v *api.Vault, name string) string {
-	return fmt.Sprintf("变量库“%s”的变量 %s 无法解密，可以用 harmonia var rm %s %s 删除，或在管理设备上重新写入", v.Name, name, v.Name, name)
+	return fmt.Sprintf("变量库“%s”的变量 %s 无法解密，可以用 harmonia var rm %s %s 删除，或在管理设备上重新写入", v.Name, name, QuoteArg(v.Name), name)
 }
 
 // missingVar 说明指定的变量不在这个变量库里；能访问的其他变量库里有同名变量时一并指出。
@@ -187,9 +196,9 @@ func missingVar(c *state.Cache, v *api.Vault, name string) error {
 		}
 	}
 	if len(others) > 0 {
-		return fmt.Errorf("变量库“%s”里没有变量 %s，“%s”里有，可以写成 --vault %s:%s", v.Name, name, strings.Join(others, "”“"), others[0], name)
+		return fmt.Errorf("变量库“%s”里没有变量 %s，“%s”里有，可以写成 --vault %s", v.Name, name, strings.Join(others, "”“"), QuoteArg(others[0]+":"+name))
 	}
-	return fmt.Errorf("变量库“%s”里没有变量 %s。运行 harmonia var list --vault %s 查看这个变量库的变量", v.Name, name, v.Name)
+	return fmt.Errorf("变量库“%s”里没有变量 %s。运行 harmonia var list --vault %s 查看这个变量库的变量", v.Name, name, QuoteArg(v.Name))
 }
 
 // Conflict 表示一个变量同时出现在多个变量库中；Vaults 按顺序排列，第一个生效。

@@ -31,3 +31,19 @@ func TestFindVaultByIDAndName(t *testing.T) {
 		}
 	}
 }
+
+func TestQuoteArg(t *testing.T) {
+	cases := [][2]string{
+		{"OpenAI", "OpenAI"},
+		{"AGENT:OPENAI_API_KEY", "AGENT:OPENAI_API_KEY"},
+		{"FlClash 构建", `"FlClash 构建"`},
+		{"公司 JumpServer:TOKEN", `"公司 JumpServer:TOKEN"`},
+		{`a"b`, `"a\"b"`},
+		{"", `""`},
+	}
+	for _, tc := range cases {
+		if got := QuoteArg(tc[0]); got != tc[1] {
+			t.Errorf("QuoteArg(%q) = %q，期望 %q", tc[0], got, tc[1])
+		}
+	}
+}
