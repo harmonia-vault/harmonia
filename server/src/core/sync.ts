@@ -2,11 +2,9 @@
 import type { Hono } from "hono";
 import { bump, headSeq } from "./db";
 import { activeManagers, requireDevice, requireInitialized, type Deps, type Device } from "./context";
-import { allowedLocally, grantedEnvs, localRefs, parseStoredRefs, vaultNames, type EnvRow } from "./access";
-import { expand } from "./refs";
+import { grantedVaults, vaultNames } from "./access";
 import { bad, clientVersion, VERSION_HEADER } from "./util";
 
-type VaultRow = { id: string; name: string; key_version: number };
 type VarRow = { vault_id: string; name: string; value: string; key_version: number; deleted: number; seq: number };
 
 export function syncRoutes(app: Hono, deps: Deps) {
@@ -44,17 +42,13 @@ function snapshot(deps: Deps, d: Device, since: number): Record<string, unknown>
     const seq = headSeq(sql);
     const now = deps.now();
     const names = vaultNames(sql);
-    const allVaults = sql.all<VaultRow>(`SELECT id, name, key_version FROM vaults ORDER BY created_at`);
-    const vaultById = new Map(allVaults.map((v) => [v.id, v]));
-    const envs = grantedEnvs(sql, d, now);
-    const local = localRefs(sql, d, now);
-    const localVaults = allVaults.filter((v) => local === null || local.has(v.id));
-    const localIds = localVaults.map((v) => v.id);
-    // 能看到的变量范围变了（授权、引用变化）时下发完整列表，客户端据此替换缓存（docs/protocol.md 3.4）。
+    const vaults = grantedVaults(sql, d, now);
+    const localIds = vaults.filter((v) => v.local_decrypt === 1).map((v) => v.id);
+    // 能看到的变量范围变了（授权变化、变量库被删）时下发完整列表，客户端据此替换缓存（docs/protocol.md 3.4）。
     const full = since === 0 || (d.kind === "client" && d.visibility_seq > since);
     // Cloudflare DO SQLite 单条语句最多 100 个绑定参数；管理设备查全量，客户端按 ≤90 个变量库分批查。
     const vars: VarRow[] = [];
-    if (local === null) {
+    if (d.kind === "manager") {
       vars.push(
         ...sql.all<VarRow>(
           full
@@ -87,7 +81,6 @@ function snapshot(deps: Deps, d: Device, since: number): Record<string, unknown>
           )
           .filter((e) => localSet.has(e.vault_id))
       : [];
-    const referenced = new Set(envs.flatMap((e) => e.refs.map((r) => r.vaultId)));
     const out: Record<string, unknown> = {
       seq,
       full,
@@ -101,64 +94,49 @@ function snapshot(deps: Deps, d: Device, since: number): Record<string, unknown>
         shellEnabled: !!d.shell_enabled,
         shellState: d.shell_state === null ? null : JSON.parse(d.shell_state),
       },
-      environments: envs.map((e) => {
-        const { items, shadowed } = expand(e.refs, names);
-        return {
-          id: e.id,
-          name: e.name,
-          role: e.role,
-          expiresAt: e.expires_at,
-          localDecrypt: e.local_decrypt === 1,
-          active: e.active === 1,
-          position: e.position,
-          items,
-          shadowed,
-          createVaults: e.refs.filter((r) => r.scope === "all" && vaultById.has(r.vaultId)).map((r) => r.vaultId),
-        };
-      }),
-      vaultNames: allVaults.filter((v) => referenced.has(v.id)).map((v) => ({ id: v.id, name: v.name })),
-      vaults: localVaults.map((v) => ({ id: v.id, keyVersion: String(v.key_version) })),
+      vaults: vaults.map((v) => ({
+        id: v.id,
+        name: v.name,
+        keyVersion: String(v.key_version),
+        role: v.role,
+        expiresAt: v.expires_at,
+        localDecrypt: v.local_decrypt === 1,
+        active: v.active === 1,
+        position: v.position,
+        names: names(v.id),
+      })),
       envelopes: envelopes.map((e) => ({ vaultId: e.vault_id, keyVersion: String(e.key_version), sealed: e.sealed, sig: e.sig })),
-      variables: vars
-        .filter((v) => allowedLocally(local, v.vault_id, v.name))
-        .map((v) => ({
-          vaultId: v.vault_id,
-          name: v.name,
-          value: v.value,
-          keyVersion: String(v.key_version),
-          deleted: !!v.deleted,
-          seq: v.seq,
-        })),
+      variables: vars.map((v) => ({
+        vaultId: v.vault_id,
+        name: v.name,
+        value: v.value,
+        keyVersion: String(v.key_version),
+        deleted: !!v.deleted,
+        seq: v.seq,
+      })),
     };
     out.managers = activeManagers(sql).map((m) => ({ id: m.id, signPub: m.sign_pub, boxPub: m.box_pub, cert: m.cert }));
-    if (d.kind === "manager") out.manager = managerPart(deps, d, allVaults, vaultById);
+    if (d.kind === "manager") out.manager = managerPart(deps, d);
     return out;
   });
 }
 
-function managerPart(deps: Deps, d: Device, allVaults: VaultRow[], vaultById: Map<string, VaultRow>) {
+function managerPart(deps: Deps, d: Device) {
   const { sql } = deps;
   const a = requireInitialized(sql);
   const devices = sql.all<Device>(`SELECT * FROM devices WHERE status = 'active' ORDER BY created_at`);
   const grants = sql.all<{
     device_id: string;
-    environment_id: string;
+    vault_id: string;
     role: string;
     expires_at: number;
     local_decrypt: number;
     active: number;
     position: number;
-  }>(`SELECT device_id, environment_id, role, expires_at, local_decrypt, active, position FROM grants ORDER BY position`);
-  const envs = sql.all<EnvRow>(`SELECT id, name, refs, created_at FROM environments ORDER BY created_at`);
+  }>(`SELECT device_id, vault_id, role, expires_at, local_decrypt, active, position FROM grants ORDER BY position`);
   return {
     rootSealed: d.root_sealed,
     recovery: { generation: String(a.recovery_generation), boxPub: a.recovery_box_pub },
-    vaults: allVaults.map((v) => ({ id: v.id, name: v.name, keyVersion: String(v.key_version) })),
-    environments: envs.map((e) => ({
-      id: e.id,
-      name: e.name,
-      refs: parseStoredRefs(e.refs).map((r) => ({ ...r, missing: !vaultById.has(r.vaultId) })),
-    })),
     devices: devices.map((x) => ({
       id: x.id,
       name: x.name,
@@ -177,7 +155,7 @@ function managerPart(deps: Deps, d: Device, allVaults: VaultRow[], vaultById: Ma
       grants: grants
         .filter((g) => g.device_id === x.id)
         .map((g) => ({
-          environmentId: g.environment_id,
+          vaultId: g.vault_id,
           role: g.role,
           expiresAt: g.expires_at,
           localDecrypt: g.local_decrypt === 1,

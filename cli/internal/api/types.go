@@ -31,46 +31,26 @@ type PairingRequest struct {
 	Authorized bool `json:"authorized"`
 }
 
-// Environment 是这台设备被授权的一个环境，Items 是服务端按引用展开的最终名字（docs/protocol.md 3.4）。
-type Environment struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Role      string `json:"role"`
-	ExpiresAt int64  `json:"expiresAt"`
-	// LocalDecrypt 表示这个环境允许在本机解密：设备持有它引用的变量库的钥匙。
-	LocalDecrypt bool `json:"localDecrypt"`
-	// Active 与 Position 是授权上的激活状态和顺序（越小越靠前，同名变量由靠前的环境提供）。
-	Active   bool      `json:"active"`
-	Position int       `json:"position"`
-	Items    []EnvItem `json:"items"`
-	Shadowed []EnvItem `json:"shadowed"`
-	// CreateVaults 是可以通过这个环境新增变量的变量库（全部变量、可以修改的引用）。
-	CreateVaults []string `json:"createVaults"`
-}
-
-// EnvItem 是环境里的一个变量：Name 是环境里的名字，Source 是变量库里的原名。
-type EnvItem struct {
-	Name    string `json:"name"`
-	VaultID string `json:"vaultId"`
-	Source  string `json:"source"`
-}
-
-// VaultName 是这台设备的环境引用到的变量库的名字。
-type VaultName struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
-
-// Vault 是这台设备可以在本机解密的变量库。
+// Vault 是这台设备被授权的一个变量库（管理设备为全部变量库，docs/protocol.md 3.4）。
 type Vault struct {
 	ID         string `json:"id"`
+	Name       string `json:"name"`
 	KeyVersion string `json:"keyVersion"`
+	Role       string `json:"role"`
+	ExpiresAt  int64  `json:"expiresAt"`
+	// LocalDecrypt 表示这个变量库允许在本机解密：设备持有它的库钥。
+	LocalDecrypt bool `json:"localDecrypt"`
+	// Active 与 Position 是授权上的激活状态和顺序（越小越靠前，同名变量由靠前的变量库提供）。
+	Active   bool     `json:"active"`
+	Position int      `json:"position"`
+	// Names 是该变量库当前存在的全部变量名（未开启本机解密时也能据此列表和发起批准请求）。
+	Names []string `json:"names"`
 }
 
 // ActivationItem 是提交激活状态时的一项，整个列表按顺序排列。
 type ActivationItem struct {
-	EnvID  string `json:"environmentId"`
-	Active bool   `json:"active"`
+	VaultID string `json:"vaultId"`
+	Active  bool   `json:"active"`
 }
 
 type Envelope struct {
@@ -110,11 +90,9 @@ type Sync struct {
 		ShellEnabled bool        `json:"shellEnabled"`
 		ShellState   *ShellState `json:"shellState"`
 	} `json:"self"`
-	Environments []Environment `json:"environments"`
-	VaultNames   []VaultName   `json:"vaultNames"`
-	Vaults       []Vault       `json:"vaults"`
-	Envelopes    []Envelope    `json:"envelopes"`
-	Variables    []Variable    `json:"variables"`
+	Vaults    []Vault    `json:"vaults"`
+	Envelopes []Envelope `json:"envelopes"`
+	Variables []Variable `json:"variables"`
 	// Managers 是账号的管理设备，写入请求要为每一台各加密一份。
 	Managers []ManagerKey `json:"managers"`
 	// Manager 只返回给管理设备。
@@ -127,37 +105,7 @@ type ManagerInfo struct {
 	Recovery   struct {
 		BoxPub string `json:"boxPub"`
 	} `json:"recovery"`
-	Vaults       []ManagerVault `json:"vaults"`
-	Environments []ManagerEnv   `json:"environments"`
-	Devices      []Device       `json:"devices"`
-}
-
-// ManagerVault 是账号里的一个变量库。
-type ManagerVault struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	KeyVersion string `json:"keyVersion"`
-}
-
-// ManagerEnv 是账号里的一个环境和它的引用。
-type ManagerEnv struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Refs []Ref  `json:"refs"`
-}
-
-// Ref 是环境对一个变量库的引用（docs/protocol.md 3.2）。Missing 只出现在同步结果里，表示变量库已被删除。
-type Ref struct {
-	VaultID string    `json:"vaultId"`
-	Scope   string    `json:"scope"`
-	Items   []RefItem `json:"items"`
-	Missing bool      `json:"missing,omitempty"`
-}
-
-// RefItem 是引用里的一个变量：Name 是变量库里的原名，As 是在环境里的新名字（空表示不改名）。
-type RefItem struct {
-	Name string `json:"name"`
-	As   string `json:"as,omitempty"`
+	Devices []Device `json:"devices"`
 }
 
 type Device struct {
@@ -170,12 +118,12 @@ type Device struct {
 	Grants  []DeviceGrant `json:"grants"`
 }
 
-// DeviceGrant 是一台设备对一个环境的授权；ExpiresAt 为 0 表示一直有效。
+// DeviceGrant 是一台设备对一个变量库的授权；ExpiresAt 为 0 表示一直有效。
 type DeviceGrant struct {
-	EnvironmentID string `json:"environmentId"`
-	Role          string `json:"role"`
-	ExpiresAt     int64  `json:"expiresAt"`
-	LocalDecrypt  bool   `json:"localDecrypt"`
+	VaultID      string `json:"vaultId"`
+	Role         string `json:"role"`
+	ExpiresAt    int64  `json:"expiresAt"`
+	LocalDecrypt bool   `json:"localDecrypt"`
 }
 
 // NewEnvelope 是提交的一份库钥封装；Recipient 是设备 ID 或 recovery。
@@ -232,9 +180,9 @@ func (c *Client) PairingStatus(ctx context.Context, id, secret string) (string, 
 	return out.Status, err
 }
 
-// SetActivation 按顺序提交本机全部授权环境的激活状态。整体替换，重试是安全的。
-func (c *Client) SetActivation(ctx context.Context, envs []ActivationItem) error {
-	return c.DeviceWrite(ctx, "PUT", "/api/v1/devices/self/activation", map[string]any{"envs": envs}, nil, nil)
+// SetActivation 按顺序提交本机全部授权变量库的激活状态。整体替换，重试是安全的。
+func (c *Client) SetActivation(ctx context.Context, vaults []ActivationItem) error {
+	return c.DeviceWrite(ctx, "PUT", "/api/v1/devices/self/activation", map[string]any{"vaults": vaults}, nil, nil)
 }
 
 func (c *Client) Sync(ctx context.Context, since int64) (*Sync, error) {
@@ -285,22 +233,4 @@ func (c *Client) RenameVault(ctx context.Context, id, name string) error {
 
 func (c *Client) DeleteVault(ctx context.Context, id string) error {
 	return c.Device(ctx, "DELETE", "/api/v1/vaults/"+id, nil, nil, nil)
-}
-
-func (c *Client) CreateEnvironment(ctx context.Context, id, name string, refs []Ref) error {
-	body := map[string]any{"id": id, "name": name, "refs": refs}
-	return c.Device(ctx, "POST", "/api/v1/environments", body, nil, nil)
-}
-
-// PutEnvironment 整体替换环境的名字和引用；envelopes 是新引用的变量库给开启本机解密的设备的封装。
-func (c *Client) PutEnvironment(ctx context.Context, id, name string, refs []Ref, envelopes []NewEnvelope) error {
-	if envelopes == nil {
-		envelopes = []NewEnvelope{}
-	}
-	body := map[string]any{"name": name, "refs": refs, "envelopes": envelopes}
-	return c.Device(ctx, "PUT", "/api/v1/environments/"+id, body, nil, nil)
-}
-
-func (c *Client) DeleteEnvironment(ctx context.Context, id string) error {
-	return c.Device(ctx, "DELETE", "/api/v1/environments/"+id, nil, nil, nil)
 }

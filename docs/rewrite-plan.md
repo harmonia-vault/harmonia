@@ -1,6 +1,6 @@
 # Harmonia 重写方案
 
-> 最后更新：2026-10-14（CLI 自动更新开关、在手机上让电脑更新、每天一次的更新提示，见 5.11 和 12.8；新增第 16 节：电脑作为管理设备与本机管理页面，见 12.7）；2026-10-13（去掉账号密码，配对改为扫码和一次性配对码两种方式，见 12.5；此前新增第 14 节：iOS App，v0.2.0；第 15 节：Windows CLI，v0.3.0）。
+> 最后更新：2026-12-12（收口为单层变量库 `vault`，去掉服务端“环境”层，新增项目级声明文件 `harmonia.toml` 与手机端“临时解锁”二级页及整库解锁选项，见第 20 节）；此前更新见 12.11、第 14–19 节。
 
 ---
 
@@ -105,9 +105,9 @@
 | 配对码 | 管理设备临时生成的 8 位一次性码，有效期由用户选择（5 到 60 分钟，默认 10 分钟），用一次即作废。它只代替原来的密码，证明“发起配对的人拿到过管理设备”，让请求出现在管理设备上；不代替指纹核对 |
 | 管理设备 | 具备管理功能的客户端（App；电脑另外接入管理身份后也是，见第 16 节），持有全部环境的密钥，可以批准、调整权限、撤销设备，可以轮换恢复码。可以有多台。发起配对时客户端声明是否具备管理功能，只有具备的才能被批准为管理设备 |
 | 客户端设备 | CLI，按环境获得只读（RO）或读写（RW）权限；不能新建、改名、删除环境，不能批准设备。2026-10-14 去掉 Admin 一档：它只多出改名、删除环境，而 CLI 没有这两项命令；删除整个环境留在管理设备上做 |
-| 变量库 | 变量真正存放的地方，拥有独立的 32 字节库钥（保留 `keyVersion` 字段，本次不实现轮换）。只在管理设备上管理，电脑上只能看到名字和被引用的变量。2026-11-09 由原来的“环境”改名而来，见第 17 节 |
-| 环境 | 由若干条对变量库的引用组成，不能自己新增变量；每条引用可以选范围、改名。设备只能被授权环境。2026-11-09 起是新的一层，见第 17 节；2026-11-10 去掉引用上的“可以修改”，见第 19 节 |
-| 手机批准解密 | 默认情况下电脑上不保存能解开变量的钥匙，每次要用变量时向管理设备发请求，在手机上批准并选择有效时长；可以为某台设备的某个环境开启“允许本机解密”，恢复原来的做法。见第 17 节 |
+| 变量库 | 变量存放、加密和授权的唯一容器，拥有独立的 32 字节库钥（保留 `keyVersion` 字段，本次不实现轮换）。名称不区分大小写且不能重复；设备直接按变量库获得只读（RO）或读写（RW）授权。2026-12-12 去掉服务端“环境”中间层，见第 20 节 |
+| `harmonia.toml` | 可选的项目级声明文件，放在代码仓库目录中、不含任何明文值，用于跨变量库拼装、挑选单个变量和改名。见第 20 节 |
+| 手机批准解密与临时解锁 | 默认情况下电脑上不保存能解开变量的钥匙，每次要用变量时向管理设备发请求，在手机上批准并选择“多久内不再询问”（可选顺手临时解锁整个所属变量库）；非“仅这一次”的批准形成电脑内存中的“临时解锁”，可在手机设备详情的“临时解锁”二级页查看或一键全部锁定。可以为某台设备的某个变量库开启“无人值守使用（本机解密）”。见第 17 节和第 20 节 |
 | 激活与顺序 | 每条授权带“是否激活”和顺序，存在服务端，可以在管理设备上（拖动排序、开关）或设备本身（CLI 命令）修改；新授权默认激活并排在最后。激活只是使用上的便利，不是安全边界：设备能读取什么只由授权决定 |
 | 本地覆盖 | 对某个已存在变量设置仅本机生效的值，不上传；云端删除该变量或失去授权后，覆盖失效 |
 | 恢复码 | 128 位随机数，离线保存；在失去全部管理设备时用于恢复 |
@@ -250,17 +250,15 @@ harmonia/                     # 唯一开发仓库
 harmonia login <url> [--email 邮箱] [--code 配对码] [--name 名称]
 harmonia status
 harmonia sync
-harmonia env list | activate <env> | deactivate <env> | order <env>...
-harmonia var list [--env <环境>]
-harmonia var set <环境> <KEY> [值] [--note 备注] [--yes]
-harmonia var set --vault <变量库> <KEY> [值] [--note 备注] [--yes]
-harmonia var rm <环境> <KEY> [--yes]
-harmonia var rm --vault <变量库> <KEY> [--yes]
-harmonia import --vault <变量库> [--file 文件|-] [--format dotenv|json] [--json]
-harmonia lock                       （结束这台电脑上正在生效的批准，见 17.5）
-harmonia override set|rm|list
-harmonia exec [--env a,b,c:KEY] -- <cmd...>
-harmonia export --all | --env a,b,c:KEY [--format sh|dotenv|json]
+harmonia vault list | activate <库> | deactivate <库> | order <库>...
+harmonia var list [--vault <变量库>] [--show]
+harmonia var set <变量库> <KEY> [值] [--note 备注] [--yes]
+harmonia var rm <变量库> <KEY> [--yes]
+harmonia import <变量库> [--file 文件|-] [--format dotenv|json] [--json]
+harmonia lock                       （结束这台电脑上正在生效的全部临时解锁）
+harmonia override set <库> <KEY> [值] | rm <库> <KEY> | list
+harmonia exec [--vault a,b,c:KEY | --config 文件 | --all] -- <cmd...>
+harmonia export --all | --vault a,b,c:KEY | --config 文件 [--format sh|dotenv|json]
 harmonia shell install|on|off
 harmonia service install|uninstall|status
 harmonia update [--check] | channel stable|beta | auto on|off
@@ -1419,3 +1417,76 @@ App ──登记推送令牌──▶ 推送中继 ──返回句柄──▶ A
 
 - 三端去掉 `writable` 后更新测试向量（`vectors/refs.json`）并运行 `mise run vectors` 和三端测试；端到端脚本覆盖环境名称、完整环境 ID 和 `环境ID:变量名` 的选择，以及按环境 ID 修改和删除已有变量。页面调试的环境详情场景同步展示可复制的环境 ID。
 - 电脑上的管理页面（第 16 节）同步去掉“可以修改”，新建、改名环境时显示重名的错误。
+
+---
+
+## 20. 单层变量库、项目声明与临时解锁整理（2026-12-12）
+
+两层结构（变量库 + 环境引用）与设备侧多环境授权叠加形成了两套多对多组合与优先级规则，心智成本偏高；手机设备详情页里直接平铺每条临时批准的每个变量名，数量多时页面混乱。经与用户讨论，收口为以下方案（协议同步见 [protocol.md](protocol.md) 3.2–3.5、3.9）：
+
+### 20.1 收口为单层变量库（`vault`）
+
+- **去掉服务端“环境”层**：服务端删除 `environments` 表、`/api/v1/environments*` 路由与引用展开逻辑；全项目统一只使用**变量库（`vault`）**一个概念。
+- **变量库名称唯一**：新建或改名时去掉首尾空白、不区分大小写检查重名，冲突返回 `conflict`。变量库详情和 `harmonia vault list` 显示完整变量库 ID；命令行和 `harmonia.toml` 均支持精确 ID（区分大小写）或名称（不区分大小写）。
+- **授权与写入直挂变量库**：
+  - 设备授权表 `grants` 从 `environment_id` 改为 `vault_id`，保留只读/读写、激活/停用、顺序、无人值守使用（本机解密）及到期时间。
+  - 对变量库拥有未到期读写权限的设备，可直接新增、修改、删除该变量库的变量（开启本机解密则本机加密直写，未开启则发起手机批准写入）。
+- **表结构迁移（不重加密变量）**：
+  - `vaults`、`variables`、`envelopes` 原样保留；
+  - 已有的重名变量库按创建先后追加 ` 2`、` 3`；
+  - 将 `grants` 按原环境引用展开到各 `vault_id`：同一设备的多个环境引用同一个变量库时合并为一条授权（`rw` 优先于 `ro`，`local_decrypt=1` 优先于 `0`，`active=1` 优先于 `0`，顺序取靠前者，到期时间取更晚者且 `0` 为永不过期）；
+  - 删除 `environments` 表并清空旧的 `authorizations` 临时记录，递增 `head_seq`。
+
+### 20.2 项目级声明文件：`harmonia.toml`
+
+跨库拼装、挑选部分变量和变量改名从服务端下沉到代码目录中可选的 `harmonia.toml`（不含明文值，可直接提交 Git）：
+
+```toml
+# 可选：按顺序引入整库，同名变量靠前优先（支持变量库名称或完整 ID）
+vaults = ["ai", "proj-a"]
+
+# 可选：挑选单个变量或改名，优先级高于 vaults
+[vars]
+LLM_KEY = "ai:OPENAI_API_KEY"
+DB_URL  = "proj-a:PROD_DB_URL"
+```
+
+- **禁止明文**：`[vars]` 右侧必须为 `"变量库名称或ID:原变量名"` 格式（与 `--vault 库:原名` 相同），不接受明文值；左侧必须符合变量名规则。`vaults` 与 `[vars]` 至少有一项。
+- **发现与优先级**：
+  - 显式 `--vault ...`：只用指定变量库/变量，忽略 `harmonia.toml`；
+  - 显式 `--all`：使用设备已启用的全部变量库（按排序合并），忽略 `harmonia.toml`；
+  - 显式 `--config <路径>`：读取指定的声明文件；
+  - 以上均未指定时，`harmonia exec` 从当前目录向上查找最近的 `harmonia.toml`（不超过用户主目录 `$HOME`），找到则按文件加载，未找到则使用已启用的全部变量库；`harmonia export` 找到 `harmonia.toml` 时按文件导出，否则报错提示 `--all`、`--vault` 或 `--config`。
+- **严格校验与隔离**：`harmonia.toml` 引用的任何变量库或变量无权限、已到期、解不开或不存在时报错退出（`exec` 退出码 125），不运行命令；`exec` 注入时沿用 5.7 的隔离规则，清除终端里由其他 Harmonia 变量库写入的无关变量。
+- **本机覆盖**：绑定在 `vault_id + 原变量名` 上，先替换原值，再按 `harmonia.toml` 映射输出。
+
+### 20.3 CLI 统一命令
+
+不再保留 `env` 与 `--vault` 双写法，统一为单套 `vault` 命令：
+
+- `harmonia vault list | activate <库> | deactivate <库> | order <库>...`
+- `harmonia var list [--vault <库>] [--show]`
+- `harmonia var set <库> <KEY> [值] [--note 备注] [--yes]`
+- `harmonia var rm <库> <KEY> [--yes]`
+- `harmonia import <库> [--file 文件|-] [--format dotenv|json] [--json]`
+- `harmonia override set <库> <KEY> [值] | rm <库> <KEY> | list`
+- `harmonia exec [--vault a,b,c:KEY | --config 文件 | --all] -- <命令...>`
+- `harmonia export --all | --vault a,b,c:KEY | --config 文件 [--format sh|dotenv|json]`
+- `harmonia status` 增加显示当前目录命中的 `harmonia.toml`（如有）及临时解锁汇总；同步更新 `harmonia skill` 说明。
+
+### 20.4 手机批准（可选整库临时解锁）与“临时解锁”二级页
+
+- **统一命名**：设备长期权限称为“已授权的变量库”；手机批准后保存在电脑保管进程内存中的记录称为**“临时解锁”**，一键清空操作称为**“全部锁定”**（对应 `harmonia lock`）。
+- **批准页顺手解锁整库**：
+  - 当“多久内不再询问”不是“仅这一次”，且请求的变量所属变量库中还有其他未请求变量、展开后总数不超过 200 时，批准页提供可选勾选“同时临时解锁整个所属变量库”（默认不勾选，标明共包含的变量数）；
+  - 勾选后不下发库钥，仍由手机用同一套临时公钥封装格式把对应变量库当前的全部变量明文一并签名加密交回电脑，并在 `POST /approvals/{id}/approve` 中附带 `unlockVaults` 供服务端记录；有效期内再用到同库其他变量直接命中内存，新加入该库的变量仍需重新批准。
+- **服务端去重、上下文与一键锁定**：
+  - `authorizations` 去掉 `env_refs`，增加 `context`（由请求 `cwd` 末级目录名或 `command` 提取，最长 64 字符）；
+  - 新批准 `scope = "all"` 的临时解锁时，服务端与保管进程同步从已有 `scope = "all"` 记录中移除已被覆盖的 `{vaultId, name}`，空记录自动删除；
+  - 新增 `POST /authorizations/end-all`（支持 `{deviceId?, vaultId?}`）：可一键锁定整台设备或单个变量库的全部临时解锁，分别推送 `authorization-ended-all` / `authorization-ended-vault`；
+  - CLI 后台服务和 `sync` 发现本机没有保管进程在运行时，若服务端仍有这台设备的临时解锁记录，自动调用 `POST /authorizations/end-all` 清理重启残留。
+- **App 与电脑管理页面**：
+  - App 底栏收口为 3 个标签：**变量库 / 设备 / 设置**；移除环境列表、环境详情、引用编辑和变量改名面板；
+  - 设备详情页不再平铺临时解锁的变量列表，仅在有生效记录时展示一行汇总入口（条数、变量数 + 右侧“全部锁定”按钮）；点击进入**“临时解锁”二级页**，按变量库分组展示，每组支持“锁定此库”，每条记录默认折叠（前 2–3 个变量名或“共 N 个变量”、范围及目录/命令上下文、到期时间），点击展开全部变量名；
+  - 电脑管理页面左栏取消“环境 / 变量库”切换，直接展示变量库列表；
+  - 同步更新“设置 → 开发者选项 → 页面调试”目录与合成场景（移除环境相关场景，新增“临时解锁”二级页与批准页整库勾选场景，全部走模拟实现）。

@@ -2,20 +2,18 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'debug_network.dart';
-
 import 'api.dart';
 import 'crypto.dart';
 import 'debug_approvals.dart';
+import 'debug_network.dart';
 import 'debug_shell.dart';
 import 'models.dart';
-import 'refs.dart';
 import 'store.dart';
 import 'vault.dart';
 
 enum DebugScenario { normal, empty, offline, failure }
 
-const debugEnvironmentId = 'ZGVtby1lbnYtaWQtc2FtcA';
+const debugVaultId = 'ZGVtby12YXVsdC1pZC1zYW1w';
 
 /// 页面调试里更新源的最新版本：带后缀的版本走测试版渠道。
 String debugCliLatest(String version) => version.contains('-') ? '0.10.1-rc.1' : '0.10.0';
@@ -89,18 +87,16 @@ class DebugVault extends Vault with DebugApprovals, DebugShell {
     config = sampleConfig;
     localKey = Uint8List(32);
     cache = SyncCache()..self = {'kind': 'manager'};
-    _defs.clear();
     cache.manager = {
       'devices': [
         _device('debug-phone', '示例 iPhone', 'ios', 'manager', [], version: '0.4.5'),
         _device('debug-android', '示例 Android 手机', 'android', 'manager', []),
         _device('debug-manager-mac', '备用管理电脑', 'darwin', 'manager', []),
-        // 测试版渠道，有新版本可以更新。
-        // 一个开启本机解密的环境，一个 30 天后到期、没有激活的环境。
+        // 测试版渠道，有新版本可以更新；一个开启本机解密的变量库，一个 30 天后到期、未激活的变量库。
         _device('debug-computer', '开发电脑', 'windows', 'client', [
-          Grant('debug-env-1', 'rw', 0),
+          Grant('debug-vault-1', 'rw', 0),
           Grant(
-            'debug-env-4',
+            'debug-vault-4',
             'ro',
             DateTime.now().add(const Duration(days: 30)).millisecondsSinceEpoch,
             localDecrypt: false,
@@ -108,13 +104,13 @@ class DebugVault extends Vault with DebugApprovals, DebugShell {
             position: 1,
           ),
         ], version: '0.10.1-beta.1'),
-        // 没有版本：还没升级到会上报版本的命令行，也不支持在手机上更新。没有开启本机解密。
+        // 版本未知；两个变量库均需手机批准，且存在正在生效的临时解锁。
         _device('debug-mac', '个人 Mac', 'darwin', 'client', [
-          Grant('debug-env-2', 'ro', 0, localDecrypt: false),
-          Grant('debug-env-3', 'rw', 0, localDecrypt: false, position: 1),
+          Grant('debug-vault-2', 'ro', 0, localDecrypt: false),
+          Grant('debug-vault-3', 'rw', 0, localDecrypt: false, position: 1),
         ]),
         // 已是最新版本，开着自动更新；后台服务不在线。
-        _device('debug-linux', '构建服务器', 'linux', 'client', [Grant('debug-env-2', 'ro', 0)], version: '0.10.0')
+        _device('debug-linux', '构建服务器', 'linux', 'client', [Grant('debug-vault-2', 'ro', 0)], version: '0.10.0')
           ..['autoUpdate'] = true,
       ],
     };
@@ -129,36 +125,11 @@ class DebugVault extends Vault with DebugApprovals, DebugShell {
     _broken
       ..clear()
       ..add('debug-vault-1/OLD_TOKEN');
-    cache.manager!['vaults'] = <Map<String, dynamic>>[];
-    cache.manager!['environments'] = <Map<String, dynamic>>[];
     if (scenario == DebugScenario.empty) {
       cache.manager!['devices'] = <dynamic>[];
-      _rebuild();
+      cache.vaults = [];
       return;
     }
-    cache.manager!['vaults'] = <Map<String, dynamic>>[
-      for (final (id, name) in [
-        ('debug-vault-1', '开发密钥'),
-        ('debug-vault-2', '共享模型'),
-        ('debug-vault-3', '个人服务'),
-        ('debug-vault-4', '备用模型'),
-      ])
-        <String, dynamic>{'id': id, 'name': name, 'keyVersion': '1'},
-    ];
-    _defs.addAll([
-      EnvDef('debug-env-1', '开发环境', [const EnvRef('debug-vault-1', 'all')]),
-      EnvDef('debug-env-2', '自动化工具', [
-        const EnvRef('debug-vault-2', 'pick', items: [RefItem('OPENAI_API_KEY', 'LLM_KEY'), RefItem('MODEL')]),
-      ]),
-      EnvDef('debug-env-3', '个人服务', [const EnvRef('debug-vault-3', 'all')]),
-      EnvDef(debugEnvironmentId, '环境 ID 示例', []),
-      // 名字冲突（被遮住的 MODEL）和已失效的引用。
-      EnvDef('debug-env-4', '合并示例', [
-        const EnvRef('debug-vault-2', 'all'),
-        const EnvRef('debug-vault-4', 'all'),
-        const EnvRef('debug-vault-gone', 'all'),
-      ]),
-    ]);
     cache.variables = {
       'debug-vault-1': {
         'API_KEY': CachedVariable('demo-key-not-a-secret', 1),
@@ -167,14 +138,28 @@ class DebugVault extends Vault with DebugApprovals, DebugShell {
         'OLD_TOKEN': CachedVariable('', 1),
       },
       'debug-vault-2': {
+        'ANTHROPIC_API_KEY': CachedVariable('demo-anthropic-not-a-secret', 1),
+        'DEEPSEEK_API_KEY': CachedVariable('demo-deepseek-not-a-secret', 1),
         'MODEL': CachedVariable('demo-model', 1),
         'OPENAI_API_KEY': CachedVariable('demo-openai-not-a-secret', 1),
       },
       // 批准写入的示例请求要删除它。
-      'debug-vault-3': {'OLD_SERVICE_URL': CachedVariable('https://old.example.invalid', 1)},
+      'debug-vault-3': {
+        'OLD_SERVICE_URL': CachedVariable('https://old.example.invalid', 1),
+        'STRIPE_KEY': CachedVariable('demo-stripe-not-a-secret', 1),
+      },
       'debug-vault-4': {'MODEL': CachedVariable('demo-backup-model', 1)},
     };
-    _rebuild();
+    cache.vaults = [
+      for (final (id, name) in [
+        ('debug-vault-1', '开发密钥'),
+        ('debug-vault-2', '共享模型'),
+        ('debug-vault-3', '个人服务'),
+        ('debug-vault-4', '备用模型'),
+        (debugVaultId, '空变量库 ID 示例'),
+      ])
+        VaultInfo(id, name, 1, names: variableNames(id)),
+    ];
     requests.add(
       PairingRequest({
         'id': 'debug-pairing',
@@ -214,10 +199,16 @@ class DebugVault extends Vault with DebugApprovals, DebugShell {
   void closeListen() => close();
 
   @override
-  Future<void> listen(Future<void> Function() onChanged, Future<void> Function() onPairing, Future<void> Function() onApproval, {void Function()? onOpen}) {
+  Future<void> listen(
+    Future<void> Function() onChanged,
+    Future<void> Function() onPairing,
+    Future<void> Function() onApproval, {
+    void Function()? onOpen,
+  }) {
     onOpen?.call();
     return _listening.future;
   }
+
   @override
   Future<void> sync({bool full = false}) async => check();
   @override
@@ -257,36 +248,11 @@ class DebugVault extends Vault with DebugApprovals, DebugShell {
   final _notes = <String, String>{};
   final _broken = <String>{};
 
-  /// 环境的定义；每次修改后由 [_rebuild] 按引用展开成 cache.environments，和服务端的同步结果一致。
-  final _defs = <EnvDef>[];
-
-  List<Map<String, dynamic>> get _vaultList => (cache.manager!['vaults'] as List).cast<Map<String, dynamic>>();
-
-  void _rebuild() {
-    final ids = _vaultList.map((v) => v['id']).toSet();
-    cache.manager!['environments'] = [
-      for (final e in _defs)
-        {
-          'id': e.id,
-          'name': e.name,
-          'refs': [
-            for (final r in e.refs) {...r.toJson(), 'missing': !ids.contains(r.vaultId)},
-          ],
-        },
-    ];
-    cache.environments = [
-      for (final e in _defs)
-        () {
-          final r = expandRefs(e.refs, variableNames);
-          return Environment(e.id, e.name, 'rw', 0, items: r.items, shadowed: r.shadowed);
-        }(),
-    ];
-  }
-
-  int _defIndex(String id) {
-    final i = _defs.indexWhere((e) => e.id == id);
-    if (i < 0) throw VaultException('环境不存在，可能已被删除。');
-    return i;
+  void _syncVaultNames(String vaultId) {
+    final i = cache.vaults.indexWhere((v) => v.id == vaultId);
+    if (i < 0) return;
+    final old = cache.vaults[i];
+    cache.vaults[i] = VaultInfo(old.id, old.name, old.keyVersion, names: variableNames(vaultId));
   }
 
   @override
@@ -303,80 +269,42 @@ class DebugVault extends Vault with DebugApprovals, DebugShell {
   ]..sort();
 
   @override
-  ({Map<String, VarEntry> entries, Set<String> broken}) envSnapshot(String envId) {
-    final items = environment(envId).items;
-    return (
-      entries: {for (final it in items) it.name: ?entries(it.vaultId)[it.source]},
-      broken: {for (final it in items) if (_broken.contains('${it.vaultId}/${it.source}')) it.name},
-    );
-  }
-
-  @override
-  Map<String, VarEntry> envEntries(String envId) => envSnapshot(envId).entries;
-
-  @override
   Future<String> createVault(String name) async {
     check();
+    checkVaultName(name);
     final id = 'debug-vault-${++_nextId}';
-    _vaultList.add({'id': id, 'name': name.trim(), 'keyVersion': '1'});
-    _rebuild();
+    cache.vaults.add(VaultInfo(id, name.trim(), 1));
     return id;
   }
 
   @override
   Future<void> renameVault(String id, String name) async {
     check();
-    _vaultList.firstWhere((v) => v['id'] == id)['name'] = name.trim();
+    checkVaultName(name, exceptId: id);
+    final i = cache.vaults.indexWhere((v) => v.id == id);
+    if (i < 0) throw VaultException('变量库不存在，可能已被删除。');
+    final old = cache.vaults[i];
+    cache.vaults[i] = VaultInfo(old.id, name.trim(), old.keyVersion, names: old.names);
   }
 
   @override
   Future<void> deleteVault(String id) async {
     check();
-    _vaultList.removeWhere((v) => v['id'] == id);
+    cache.vaults.removeWhere((v) => v.id == id);
     cache.variables.remove(id);
-    _rebuild();
-  }
-
-  @override
-  Future<String> createEnvironment(String name, List<EnvRef> refs) async {
-    check();
-    checkEnvName(name);
-    final dup = duplicateNames(refs, variableNames);
-    if (dup.isNotEmpty) throw VaultException('环境里有重名的变量：${dup.join('、')}。请给其中一个改名，或取消勾选。');
-    final id = 'debug-env-${++_nextId}';
-    _defs.add(EnvDef(id, name.trim(), refs));
-    _rebuild();
-    return id;
-  }
-
-  @override
-  Future<void> saveEnvironment(String id, String name, List<EnvRef> refs) async {
-    check();
-    checkEnvName(name, exceptId: id);
-    final dup = duplicateNames(refs, variableNames);
-    if (dup.isNotEmpty) throw VaultException('环境里有重名的变量：${dup.join('、')}。请给其中一个改名，或取消勾选。');
-    _defs[_defIndex(id)] = EnvDef(id, name.trim(), refs);
-    _rebuild();
-  }
-
-  @override
-  Future<void> deleteEnvironment(String id) async {
-    check();
-    _defs.removeAt(_defIndex(id));
     for (final d in devices) {
-      (d.json['grants'] as List).removeWhere((g) => g['environmentId'] == id);
+      (d.json['grants'] as List).removeWhere((g) => g['vaultId'] == id);
     }
-    _rebuild();
   }
 
   @override
   Future<void> setVariable(String vaultId, String name, String value, String note) async {
     check();
-    if (!_vaultList.any((v) => v['id'] == vaultId)) throw VaultException('变量库不存在，可能已被删除。');
+    if (!cache.vaults.any((v) => v.id == vaultId)) throw VaultException('变量库不存在，可能已被删除。');
     (cache.variables[vaultId] ??= {})[name] = CachedVariable(value, 1);
     _notes['$vaultId/$name'] = note.trim();
     _broken.remove('$vaultId/$name');
-    _rebuild();
+    _syncVaultNames(vaultId);
   }
 
   @override
@@ -385,7 +313,7 @@ class DebugVault extends Vault with DebugApprovals, DebugShell {
     cache.variables[vaultId]?.remove(name);
     _notes.remove('$vaultId/$name');
     _broken.remove('$vaultId/$name');
-    _rebuild();
+    _syncVaultNames(vaultId);
   }
 
   @override
@@ -433,6 +361,7 @@ class DebugVault extends Vault with DebugApprovals, DebugShell {
   }
 
   DeviceInfo _findDevice(String id) => devices.firstWhere((d) => d.id == id);
+
   @override
   Future<void> updateGrants(DeviceInfo d, List<Grant> grants) async {
     check();

@@ -10,7 +10,7 @@ String shellLabel(DeviceInfo d) => d.platform == 'windows' ? '写入用户环境
 Future<bool> confirmShellEnabled(BuildContext context, DeviceInfo d) => confirmDialog(
   context,
   title: '开启${shellLabel(d)}？',
-  body: '开启无人值守使用的环境中的变量会保存在“${d.name}”上，并自动提供给这台电脑运行的程序。',
+  body: '开启无人值守使用的变量库中的变量会保存在“${d.name}”上，并自动提供给这台电脑运行的程序。',
   ok: '开启',
 );
 

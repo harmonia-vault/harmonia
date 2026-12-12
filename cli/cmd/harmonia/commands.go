@@ -88,12 +88,12 @@ func cmdLogin(ctx context.Context, args []string) error {
 		return err
 	}
 	if n == 0 {
-		fmt.Println("\n已接入账号。" + noEnvNotice)
+		fmt.Println("\n已接入账号。" + noVaultNotice)
 	} else {
-		fmt.Printf("\n已接入账号，这台设备可以访问 %d 个环境，授权的环境默认已启用。\n", n)
+		fmt.Printf("\n已接入账号，这台设备可以访问 %d 个变量库，授权的变量库默认已启用。\n", n)
 	}
 	next := [][]string{
-		{"harmonia env list", "查看环境和变量来源"},
+		{"harmonia vault list", "查看变量库、顺序和同名变量"},
 		{"harmonia exec -- <命令>", "带上变量运行命令，变量只交给这一个程序"},
 	}
 	if s := service.Check(); s.Supported && !s.Installed {
@@ -116,7 +116,7 @@ func cmdSync(ctx context.Context, args []string) error {
 	return nil
 }
 
-func cmdEnv(ctx context.Context, args []string) error {
+func cmdVault(ctx context.Context, args []string) error {
 	f, err := parseFlags(args)
 	if err != nil {
 		return err
@@ -129,30 +129,30 @@ func cmdEnv(ctx context.Context, args []string) error {
 		if err := refresh(ctx, a); err != nil {
 			return err
 		}
-		return printEnvs(a)
+		return printVaults(a)
 	}
-	usage := errors.New("用法：harmonia env list | activate <环境> | deactivate <环境> | order <环境>...")
+	usage := errors.New("用法：harmonia vault list | activate <变量库> | deactivate <变量库> | order <变量库>...")
 	if len(f.args) < 2 || (f.args[0] != "order" && len(f.args) != 2) {
 		return usage
 	}
 	switch f.args[0] {
 	case "activate":
-		env, err := a.Activate(ctx, f.args[1])
+		v, err := a.Activate(ctx, f.args[1])
 		if err != nil {
 			return err
 		}
-		fmt.Printf("已启用环境“%s”。\n", env.Name)
+		fmt.Printf("已启用变量库“%s”。\n", v.Name)
 	case "deactivate":
-		env, err := a.Deactivate(ctx, f.args[1])
+		v, err := a.Deactivate(ctx, f.args[1])
 		if err != nil {
 			return err
 		}
-		fmt.Printf("已停用环境“%s”。\n", env.Name)
+		fmt.Printf("已停用变量库“%s”。\n", v.Name)
 	case "order":
 		if err := a.Order(ctx, f.args[1:]); err != nil {
 			return err
 		}
-		return printEnvs(a)
+		return printVaults(a)
 	default:
 		return usage
 	}
@@ -175,7 +175,7 @@ func cmdOverride(ctx context.Context, args []string) error {
 		return printOverrides(a, ov)
 	}
 	if len(f.args) < 3 {
-		return errors.New("用法：harmonia override set|rm <环境> <变量名> [值]")
+		return errors.New("用法：harmonia override set|rm <变量库> <变量名> [值]")
 	}
 	switch f.args[0] {
 	case "set":
@@ -185,27 +185,27 @@ func cmdOverride(ctx context.Context, args []string) error {
 		} else if value, err = promptSecret(fmt.Sprintf("%s 的本机值：", f.args[2])); err != nil {
 			return err
 		}
-		env, err := a.SetOverride(f.args[1], f.args[2], &value)
+		v, err := a.SetOverride(f.args[1], f.args[2], &value)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("已为环境“%s”的 %s 设置本机覆盖值，只在这台设备生效。\n", env.Name, f.args[2])
+		fmt.Printf("已为变量库“%s”的 %s 设置本机覆盖值，只在这台设备生效。\n", v.Name, f.args[2])
 	case "rm":
-		env, err := a.SetOverride(f.args[1], f.args[2], nil)
+		v, err := a.SetOverride(f.args[1], f.args[2], nil)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("已移除环境“%s”中 %s 的本机覆盖值。\n", env.Name, f.args[2])
+		fmt.Printf("已移除变量库“%s”中 %s 的本机覆盖值。\n", v.Name, f.args[2])
 	default:
 		return fmt.Errorf("未知操作：%s", f.args[0])
 	}
 	return nil
 }
 
-// envList 展开 --env 的取值：可以用逗号分隔，也可以重复给出，按出现顺序排列。
-func envList(f *flags) []string {
+// vaultList 展开 --vault 的取值：可以用逗号分隔，也可以重复给出，按出现顺序排列。
+func vaultList(f *flags) []string {
 	var out []string
-	for _, v := range f.lists["env"] {
+	for _, v := range f.lists["vault"] {
 		for _, item := range strings.Split(v, ",") {
 			if item = strings.TrimSpace(item); item != "" {
 				out = append(out, item)
@@ -213,6 +213,23 @@ func envList(f *flags) []string {
 		}
 	}
 	return out
+}
+
+func checkScopeFlags(vaults []string, configPath string, all bool) error {
+	n := 0
+	if len(vaults) > 0 {
+		n++
+	}
+	if configPath != "" {
+		n++
+	}
+	if all {
+		n++
+	}
+	if n > 1 {
+		return usageError("--vault、--config 和 --all 只能选一个")
+	}
+	return nil
 }
 
 // refresh 用较短的超时同步一次，让授权的变化（例如被撤销）在没有后台服务时也能生效；
@@ -236,49 +253,60 @@ func refresh(ctx context.Context, a *app.App) error {
 	return nil
 }
 
-// effective 返回要注入的变量；envs 非空时只使用这些环境或变量（先列出的优先）。没有开启本机解密的环境
-// 经手机批准取得，command 显示在手机的批准页上。
-func effective(ctx context.Context, a *app.App, envs, command []string) (map[string]string, error) {
+// effective 返回要注入的变量；没有开启本机解密的变量库经手机批准取得，command 显示在手机的批准页上。
+func effective(ctx context.Context, a *app.App, opts app.ResolveOptions) (*app.ResolveResult, error) {
 	if err := refresh(ctx, a); err != nil {
 		return nil, err
 	}
-	// 没有任何环境时照常继续，只说明拿不到变量的原因。
-	if cache, err := a.Dir.Cache(); err == nil && len(envs) == 0 && len(cache.Environments) == 0 {
-		fmt.Fprintln(os.Stderr, "harmonia：这台设备还没有任何环境的访问权限，没有可以提供的变量。可以在管理设备上为它授权。")
+	// 没有任何变量库且未显式指定范围/配置文件时照常继续，只说明拿不到变量的原因。
+	if cache, err := a.Dir.Cache(); err == nil && len(opts.Items) == 0 && opts.ConfigPath == "" && len(cache.Vaults) == 0 && (opts.All || app.DiscoverProjectConfig() == "") {
+		fmt.Fprintln(os.Stderr, "harmonia：这台设备还没有任何变量库的访问权限，没有可以提供的变量。可以在管理设备上为它授权。")
 	}
-	vars, skipped, err := a.Resolve(ctx, envs, command)
-	for _, s := range skipped {
+	res, err := a.Resolve(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range res.Skipped {
 		fmt.Fprintln(os.Stderr, "harmonia："+sentence(s))
 	}
-	return vars, err
+	return res, nil
 }
 
 func cmdExec(ctx context.Context, args []string) error {
-	f, err := parseFlags(args, "env=")
+	f, err := parseFlags(args, "vault=", "config=", "all")
 	if err != nil {
 		return usageError(err.Error() + "。要传给命令的选项请写在 -- 之后，例如 harmonia exec -- npm test --watch")
 	}
 	cmdArgs := append(f.args, f.rest...)
 	if len(cmdArgs) == 0 {
-		return errors.New("用法：harmonia exec [--env a,b,c:变量名] -- <命令...>")
+		return errors.New("用法：harmonia exec [--vault a,b,c:变量名 | --config 文件 | --all] -- <命令...>")
+	}
+	vaults := vaultList(f)
+	cfgPath := f.values["config"]
+	if err := checkScopeFlags(vaults, cfgPath, f.bools["all"]); err != nil {
+		return err
 	}
 	a, err := app.Load(true)
 	if err != nil {
 		return err
 	}
-	envs := envList(f)
-	vars, err := effective(ctx, a, envs, cmdArgs)
+	res, err := effective(ctx, a, app.ResolveOptions{
+		Items:      vaults,
+		ConfigPath: cfgPath,
+		All:        f.bools["all"],
+		Command:    cmdArgs,
+	})
 	if err != nil {
 		return err
 	}
-	// 指定了 --env 时，终端里由其他环境写入的变量（例如开启了 Shell 集成）不传给命令。
+	// 指定了 --vault 或命中 harmonia.toml 时，终端里由其他变量库写入的变量（例如开启了 Shell 集成）不传给命令。
 	var known map[string]map[string]bool
-	if len(envs) > 0 {
+	if res.Isolated {
 		if known, err = a.Known(); err != nil {
 			return err
 		}
 	}
-	env := app.ExecEnv(os.Environ(), vars, known, runtime.GOOS == "windows")
+	env := app.ExecEnv(os.Environ(), res.Vars, known, runtime.GOOS == "windows")
 	bin, err := exec.LookPath(cmdArgs[0])
 	if err != nil {
 		return fmt.Errorf("找不到命令 %s%s", cmdArgs[0], notFoundHint)
@@ -289,34 +317,40 @@ func cmdExec(ctx context.Context, args []string) error {
 }
 
 func cmdExport(ctx context.Context, args []string) error {
-	f, err := parseFlags(args, "format=", "env=", "all")
+	f, err := parseFlags(args, "format=", "vault=", "config=", "all")
 	if err != nil {
 		return err
 	}
-	envs := envList(f)
-	switch {
-	case len(envs) == 0 && !f.bools["all"]:
-		return usageError("export 输出的是明文，需要指明范围：--all 输出全部启用环境的变量，--env 环境[,环境:变量名] 只输出指定的")
-	case len(envs) > 0 && f.bools["all"]:
-		return usageError("--all 和 --env 只能选一个")
+	vaults := vaultList(f)
+	cfgPath := f.values["config"]
+	if err := checkScopeFlags(vaults, cfgPath, f.bools["all"]); err != nil {
+		return err
+	}
+	if len(vaults) == 0 && cfgPath == "" && !f.bools["all"] && app.DiscoverProjectConfig() == "" {
+		return usageError("export 输出的是明文，需要指明范围：--all 输出全部启用变量库的变量，--vault 变量库[,变量库:变量名] 只输出指定的，或使用 --config / 当前目录的 harmonia.toml")
 	}
 	a, err := app.Load(true)
 	if err != nil {
 		return err
 	}
-	vars, err := effective(ctx, a, envs, append([]string{"harmonia", "export"}, args...))
+	res, err := effective(ctx, a, app.ResolveOptions{
+		Items:      vaults,
+		ConfigPath: cfgPath,
+		All:        f.bools["all"],
+		Command:    append([]string{"harmonia", "export"}, args...),
+	})
 	if err != nil {
 		return err
 	}
 	switch f.values["format"] {
 	case "", "sh":
-		os.Stdout.Write(shell.Render(vars))
+		os.Stdout.Write(shell.Render(res.Vars))
 	case "dotenv":
-		fmt.Print(shell.Dotenv(vars))
+		fmt.Print(shell.Dotenv(res.Vars))
 	case "json":
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(vars)
+		return enc.Encode(res.Vars)
 	default:
 		return errors.New("--format 只能是 sh、dotenv 或 json")
 	}
@@ -356,10 +390,10 @@ func cmdLock(ctx context.Context, args []string) error {
 		return err
 	}
 	if n == 0 {
-		fmt.Println("这台电脑上没有正在生效的授权。")
+		fmt.Println("这台电脑上没有正在生效的临时解锁。")
 		return nil
 	}
-	fmt.Printf("已结束 %d 项授权，之后使用时需要重新在手机上批准。\n", n)
+	fmt.Printf("已锁定 %d 项临时解锁，之后使用时需要重新在手机上批准。\n", n)
 	return nil
 }
 

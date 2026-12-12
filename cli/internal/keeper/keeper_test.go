@@ -12,8 +12,8 @@ import (
 )
 
 var (
-	key   = api.ApprovalItem{EnvironmentID: "e", Name: "KEY"}
-	model = api.ApprovalItem{EnvironmentID: "e", Name: "MODEL"}
+	key   = api.ApprovalItem{VaultID: "v", Name: "KEY"}
+	model = api.ApprovalItem{VaultID: "v", Name: "MODEL"}
 )
 
 func auth(id, scope string, expires int64, session int, vals ...Value) Auth {
@@ -22,8 +22,8 @@ func auth(id, scope string, expires int64, session int, vals ...Value) Auth {
 
 func TestStoreScopeAndExpiry(t *testing.T) {
 	s := NewStore()
-	s.Put(auth("a", "terminal", 0, 7, Value{"e", "KEY", "k-terminal"}))
-	s.Put(auth("b", "all", 100, 0, Value{"e", "MODEL", "m"}))
+	s.Put(auth("a", "terminal", 0, 7, Value{"v", "KEY", "k-terminal"}))
+	s.Put(auth("b", "all", 100, 0, Value{"v", "MODEL", "m"}))
 	if got := s.Get([]api.ApprovalItem{key, model}, 7, 50); len(got) != 2 || got[0].Value != "k-terminal" {
 		t.Fatalf("同一终端两项都能用：%+v", got)
 	}
@@ -37,7 +37,7 @@ func TestStoreScopeAndExpiry(t *testing.T) {
 	if !slices.Equal(ended, []string{"a", "b"}) || !s.Empty() {
 		t.Fatalf("到期的和终端已关闭的都结束：%v", ended)
 	}
-	s.Put(auth("c", "all", 0, 0, Value{"e", "KEY", "long"}))
+	s.Put(auth("c", "all", 0, 0, Value{"v", "KEY", "long"}))
 	if ended := s.Prune(1<<60, func(int) bool { return false }); len(ended) != 0 {
 		t.Fatalf("长期的“所有程序”授权不会自己结束：%v", ended)
 	}
@@ -112,10 +112,10 @@ func TestServeOverSocket(t *testing.T) {
 	if got, err := Get(dir, []api.ApprovalItem{key}); err != nil || len(got) != 0 {
 		t.Fatalf("%v %v", got, err)
 	}
-	if err := Put(dir, "unused", auth("one", "terminal", 0, 0, Value{"e", "KEY", "secret"})); err != nil {
+	if err := Put(dir, "unused", auth("one", "terminal", 0, 0, Value{"v", "KEY", "secret"})); err != nil {
 		t.Fatal(err)
 	}
-	if err := Put(dir, "unused", auth("two", "all", 0, 0, Value{"e", "MODEL", "m"})); err != nil {
+	if err := Put(dir, "unused", auth("two", "all", 0, 0, Value{"v", "MODEL", "m"})); err != nil {
 		t.Fatal(err)
 	}
 	// 同一个测试进程属于同一个会话，“仅这个终端”的授权也能用。
@@ -158,7 +158,7 @@ func TestServeExitsWhenRevoked(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- Serve(context.Background(), dir, f.hooks()) }()
 	eventually(t, func() bool { _, err := call(dir, request{Op: "list"}); return err == nil })
-	if err := Put(dir, "unused", auth("x", "all", 0, 0, Value{"e", "KEY", "s"})); err != nil {
+	if err := Put(dir, "unused", auth("x", "all", 0, 0, Value{"v", "KEY", "s"})); err != nil {
 		t.Fatal(err)
 	}
 	f.events <- api.Event{Type: "revoked"}
@@ -169,15 +169,27 @@ func TestServeExitsWhenRevoked(t *testing.T) {
 	}
 }
 
-func TestStoreGetPrefersNewestPut(t *testing.T) {
+func TestStoreGetPrefersNewestPutAndDedupsAll(t *testing.T) {
 	s := NewStore()
-	item := api.ApprovalItem{EnvironmentID: "e", Name: "K"}
-	s.Put(auth("a1", "all", 0, 0, Value{"e", "K", "old"}))
-	s.Put(auth("a2", "all", 0, 0, Value{"e", "K", "new"}))
+	k := api.ApprovalItem{VaultID: "v", Name: "K"}
+	m := api.ApprovalItem{VaultID: "v", Name: "M"}
+	s.Put(auth("a1", "all", 0, 0, Value{"v", "K", "old"}, Value{"v", "M", "keep"}))
+	s.Put(auth("a2", "all", 0, 0, Value{"v", "K", "new"}))
 	for range 30 {
-		got := s.Get([]api.ApprovalItem{item}, 0, 100)
+		got := s.Get([]api.ApprovalItem{k}, 0, 100)
 		if len(got) != 1 || got[0].Value != "new" {
 			t.Fatalf("同名变量应稳定返回最新保存的值，得到 %+v", got)
 		}
+	}
+	// 结束 a2 后，a1 中被覆盖的 K 已被剔除，不能复活，M 保留。
+	s.End("a2")
+	if got := s.Get([]api.ApprovalItem{k, m}, 0, 100); len(got) != 1 || got[0].Name != "M" {
+		t.Fatalf("结束新记录后被覆盖的旧值不应复活：%+v", got)
+	}
+	// EndVault 只清理指定变量库。
+	s.Put(auth("a3", "all", 0, 0, Value{"v", "K", "vk"}, Value{"v2", "X", "vx"}))
+	s.EndVault("v")
+	if got := s.Get([]api.ApprovalItem{k, {VaultID: "v2", Name: "X"}}, 0, 100); len(got) != 1 || got[0].VaultID != "v2" {
+		t.Fatalf("EndVault 应只移除目标变量库：%+v", got)
 	}
 }

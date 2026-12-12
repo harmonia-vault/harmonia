@@ -5,12 +5,10 @@ import 'dart:typed_data';
 import 'api.dart';
 import 'crypto.dart';
 import 'models.dart';
-import 'refs.dart';
 import 'store.dart';
 
 part 'vault_approvals.dart';
 part 'vault_devices.dart';
-part 'vault_envs.dart';
 part 'vault_recovery.dart';
 
 class VaultException implements Exception {
@@ -57,7 +55,7 @@ class LocalConfig {
   );
 }
 
-class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery {
+class Vault with VaultDevices, VaultApprovals, VaultRecovery {
   Vault(this.crypto, this.secure, this.files);
 
   @override
@@ -88,11 +86,7 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
   bool get paired => config != null;
   bool get isManager => cache.self['kind'] == 'manager';
   @override
-  List<Environment> get environments => cache.environments;
-  @override
   List<VaultInfo> get vaults => cache.vaults;
-  @override
-  List<EnvDef> get envDefs => cache.envDefs;
   @override
   List<DeviceInfo> get devices => cache.devices;
 
@@ -200,20 +194,22 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
     }
     if (generation != _lockGeneration) return;
     if ((res['seq'] as int) < since) return _sync(generation, full: true);
-    final next = since == 0 ? SyncCache() : SyncCache.fromJson((jsonDecode(jsonEncode(cache.toJson())) as Map).cast<String, dynamic>());
+    final next = since == 0
+        ? SyncCache()
+        : SyncCache.fromJson((jsonDecode(jsonEncode(cache.toJson())) as Map).cast<String, dynamic>());
     // 能看到的变量范围变了时服务端下发完整列表，整体替换（docs/protocol.md 3.4）。
     if (since == 0 || res['full'] == true) next.variables = {};
     next
       ..seq = res['seq'] as int
       ..self = (res['self'] as Map).cast<String, dynamic>()
-      ..environments = (res['environments'] as List)
-          .map((e) => Environment.fromJson((e as Map).cast<String, dynamic>()))
+      ..vaults = ((res['vaults'] as List?) ?? const [])
+          .map((v) => VaultInfo.fromJson((v as Map).cast<String, dynamic>()))
           .toList()
       ..envelopes = (res['envelopes'] as List)
           .map((e) => Envelope.fromJson((e as Map).cast<String, dynamic>()))
           .toList()
       ..manager = (res['manager'] as Map?)?.cast<String, dynamic>();
-    final visible = ((res['vaults'] as List?) ?? []).map((v) => (v as Map)['id'] as String).toSet();
+    final visible = {for (final v in next.vaults) v.id};
     next.variables.removeWhere((vault, _) => !visible.contains(vault));
     for (final v in (res['variables'] as List).cast<Map>()) {
       final vaultId = v['vaultId'] as String;
@@ -267,47 +263,22 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
   }
 
   @override
-  @override
-  Environment environment(String id) =>
-      cache.environments.firstWhere((e) => e.id == id, orElse: () => throw VaultException('环境不存在，可能已被删除。'));
+  VaultInfo vaultInfo(String id) =>
+      vaults.firstWhere((v) => v.id == id, orElse: () => throw VaultException('变量库不存在，可能已被删除。'));
 
   /// 变量库的名字；已被删除时返回 null。
   String? vaultName(String id) => vaults.where((v) => v.id == id).firstOrNull?.name;
-
-  @override
-  EnvDef? envDef(String id) => envDefs.where((e) => e.id == id).firstOrNull;
 
   /// 变量库里现存的变量名，按名称排序。
   @override
   List<String> variableNames(String vaultId) => (cache.variables[vaultId]?.keys.toList() ?? [])..sort();
 
-  /// 解密一个变量库的全部变量（值和备注），键是变量库里的原名。解不开的变量不在其中，见 [brokenVariables]。
+  /// 解密一个变量库的全部变量（值和备注）。解不开的变量不在其中，见 [brokenVariables]。
   @override
   Map<String, VarEntry> entries(String vaultId) => _decryptAll(vaultId).entries;
 
   /// 解不开的变量名，按名称排序。它们仍然可以删除或重新写入。
   List<String> brokenVariables(String vaultId) => _decryptAll(vaultId).broken;
-
-  /// 一次性解密环境引用的变量库，返回可读取的变量和解不开的变量名（按环境内名称）；跳过本机没有密钥的变量库。
-  ({Map<String, VarEntry> entries, Set<String> broken}) envSnapshot(String envId) {
-    final decrypted = <String, ({Map<String, VarEntry> entries, Set<String> broken})>{};
-    final out = <String, VarEntry>{};
-    final broken = <String>{};
-    for (final it in environment(envId).items) {
-      final res = decrypted.putIfAbsent(it.vaultId, () {
-        if (!_vaultKeys.containsKey(it.vaultId)) return (entries: {}, broken: {});
-        final d = _decryptAll(it.vaultId);
-        return (entries: d.entries, broken: d.broken.toSet());
-      });
-      final e = res.entries[it.source];
-      if (e != null) out[it.name] = e;
-      if (res.broken.contains(it.source)) broken.add(it.name);
-    }
-    return (entries: out, broken: broken);
-  }
-
-  /// 解密一个环境里的变量，键是环境里的名字（改名后的）。解不开的变量不在其中。
-  Map<String, VarEntry> envEntries(String envId) => envSnapshot(envId).entries;
 
   ({Map<String, VarEntry> entries, List<String> broken}) _decryptAll(String vaultId) {
     final key = _vaultKey(vaultId);
@@ -337,7 +308,7 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
           .firstWhere((e) => e.vaultId == vaultId, orElse: () => throw VaultException('变量库不存在，可能已被删除。'))
           .keyVersion;
 
-  // ---- 环境与变量 ----
+  // ---- 变量库与变量 ----
 
   @override
   SignKey _root() {
@@ -374,17 +345,21 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
       if (vaults.any((v) => v.id == id)) _envelope(id, _keyVersion(id), recipient, boxPub, _vaultKey(id)),
   ];
 
-  /// 这些授权里开启了本机解密的环境引用到的变量库（设计文档 17.2）。
+  /// 这些授权里开启了本机解密的变量库。
   @override
-  Set<String> _localVaults(Iterable<Grant> grants) => {
-    for (final g in grants.where((g) => g.localDecrypt))
-      for (final r in envDef(g.envId)?.refs ?? const <EnvRef>[])
-        if (!r.missing) r.vaultId,
-  };
+  Set<String> _localVaults(Iterable<Grant> grants) => {for (final g in grants.where((g) => g.localDecrypt)) g.vaultId};
 
-  /// 新建变量库：生成库钥，封装给全部管理设备（先校验设备证书）和恢复码，返回变量库 ID（设计文档 17.1）。
+  /// 变量库名不能和其他变量库重复（不区分大小写，与服务端一致）。
+  void checkVaultName(String name, {String? exceptId}) {
+    if (vaultNameTaken([for (final v in vaults) if (v.id != exceptId) v.name], name)) {
+      throw VaultException('已经有名为“${name.trim()}”的变量库，请换一个名字。');
+    }
+  }
+
+  /// 新建变量库：生成库钥，封装给全部管理设备（先校验设备证书）和恢复码，返回变量库 ID。
   Future<String> createVault(String name) async {
     _root();
+    checkVaultName(name);
     final id = crypto.newId();
     final key = crypto.random(32);
     final envelopes = <Map<String, dynamic>>[];
@@ -399,11 +374,12 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
   }
 
   Future<void> renameVault(String id, String name) async {
+    checkVaultName(name, exceptId: id);
     await api!.device('PATCH', '/api/v1/vaults/$id', body: {'name': name.trim()});
     await sync();
   }
 
-  /// 删除变量库和其中的变量；引用它的环境里，这条引用变成“已失效”。
+  /// 删除变量库、其中的变量以及设备对它的授权。
   Future<void> deleteVault(String id) async {
     await api!.device('DELETE', '/api/v1/vaults/$id');
     await sync();

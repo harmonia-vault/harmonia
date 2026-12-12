@@ -14,7 +14,7 @@ async function setup() {
 }
 
 /** 电脑发起一个读取请求并连上等待连接。 */
-async function approvalRequest(s: TestServer, cli: FakeDevice, env: string) {
+async function approvalRequest(s: TestServer, cli: FakeDevice, vault: string) {
   const id = newId();
   const detail = JSON.stringify({
     kind: "read",
@@ -23,7 +23,7 @@ async function approvalRequest(s: TestServer, cli: FakeDevice, env: string) {
     ephPub: b64(rand(32)),
     command: "npm run dev",
     cwd: "/home/me",
-    items: [{ environmentId: env, name: "TOKEN" }],
+    items: [{ vaultId: vault, name: "TOKEN" }],
   });
   const sig = await cli.sign.sign(await approvalRequestMsg(id, cli.id, detail, ""));
   await s.ok("POST", "/api/v1/approvals", { token: cli.token, body: { id, detail, sig } });
@@ -40,8 +40,8 @@ describe("推送句柄", () => {
     await s.flush();
     expect(s.relay.removed).toEqual([HANDLE]);
 
-    const env = await a.createEnv(s, [a.phone.id]);
-    const cli = await pairClient(s, a, [{ environmentId: env, role: "ro" }]);
+    const vault = await a.createVault(s, [a.phone.id]);
+    const cli = await pairClient(s, a, [{ vaultId: vault, role: "ro" }]);
     expect((await s.call("PUT", "/api/v1/devices/self/push", { token: cli.token, body: { handle: HANDLE } })).json.error).toBe("forbidden");
   });
 
@@ -67,16 +67,16 @@ describe("推送句柄", () => {
 describe("什么时候发", () => {
   it.each([false, true])("新的批准请求连上等待连接时通知管理设备，包括推送连接在线时（在线：%s）", async (online) => {
     const { s, a } = await setup();
-    const env = await a.createEnv(s, [a.phone.id]);
-    await s.ok("PUT", `/api/v1/vaults/${env}/variables/TOKEN`, {
+    const vault = await a.createVault(s, [a.phone.id]);
+    await s.ok("PUT", `/api/v1/vaults/${vault}/variables/TOKEN`, {
       token: a.phone.token,
       body: { value: b64(rand(60)), keyVersion: "1" },
       headers: { "idempotency-key": newId() },
     });
-    const cli = await pairClient(s, a, [{ environmentId: env, role: "ro", localDecrypt: false }], []);
+    const cli = await pairClient(s, a, [{ vaultId: vault, role: "ro", localDecrypt: false }], []);
     s.relay.sent = [];
     if (online) s.online.add(a.phone.id);
-    await approvalRequest(s, cli, env);
+    await approvalRequest(s, cli, vault);
     expect(s.relay.sent).toEqual([{ handle: HANDLE, type: "approval" }]);
   });
 

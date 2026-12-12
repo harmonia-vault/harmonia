@@ -299,19 +299,6 @@ export class TestAccount {
     return id;
   }
 
-  /** 创建环境，refs 省略时不引用任何变量库。 */
-  async createEnvironment(s: TestServer, refs: unknown[], name = "环境", id = newId()) {
-    await s.ok("POST", "/api/v1/environments", { token: this.phone.token, body: { id, name, refs } });
-    return id;
-  }
-
-  /** 和升级转换后一样：同 ID、同名的变量库和环境，环境引用全部变量并可以修改。返回这个 ID。 */
-  async createEnv(s: TestServer, managers: string[], name = "OpenAI") {
-    const id = await this.createVault(s, managers, name);
-    await this.createEnvironment(s, [{ vaultId: id, scope: "all", items: [] }], name, id);
-    return id;
-  }
-
   async recoveryAuth(nonce: string) {
     return this.recovery.sign(recoveryAuthMsg(nonce));
   }
@@ -358,8 +345,8 @@ export async function waitApproval(s: TestServer, a: TestAccount, req: Record<st
 export async function pairClient(
   s: TestServer,
   a: TestAccount,
-  grants: { environmentId: string; role: string; expiresAt?: number; localDecrypt?: boolean }[],
-  vaults: string[] = grants.filter((g) => g.localDecrypt !== false).map((g) => g.environmentId),
+  grants: { vaultId: string; role: string; expiresAt?: number; localDecrypt?: boolean }[],
+  vaults: string[] = grants.filter((g) => g.localDecrypt !== false).map((g) => g.vaultId),
 ) {
   const cli = await FakeDevice.create();
   const r = await requestPairing(s, a, { device: cli });

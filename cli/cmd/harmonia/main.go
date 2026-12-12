@@ -149,7 +149,7 @@ func main() {
 		"login":     cmdLogin,
 		"status":    cmdStatus,
 		"sync":      cmdSync,
-		"env":       cmdEnv,
+		"vault":     cmdVault,
 		"var":       cmdVar,
 		"import":    cmdImport,
 		"override":  cmdOverride,

@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/harmonia-vault/harmonia/cli/internal/api"
 	"github.com/harmonia-vault/harmonia/cli/internal/app"
 	"github.com/harmonia-vault/harmonia/cli/internal/manager"
 )
@@ -18,15 +17,9 @@ func valuesOnly(vars map[string]string) map[string]app.VarChange {
 	return out
 }
 
-// dataRoutes 是解锁后对变量库、环境和变量的操作。
+// dataRoutes 是解锁后对变量库和变量的操作。
 func (s *Server) dataRoutes(mux *http.ServeMux) {
 	type vaultRef struct{ Vault string }
-	type envRef struct{ Env string }
-	type envIn struct {
-		Env  string
-		Name string
-		Refs []api.Ref
-	}
 
 	mux.HandleFunc("POST /api/vaults/list", op(s, func(_ context.Context, sess *manager.Session, _ none) (any, error) {
 		return map[string]any{"vaults": sess.Vaults()}, nil
@@ -40,31 +33,6 @@ func (s *Server) dataRoutes(mux *http.ServeMux) {
 	}))
 	mux.HandleFunc("POST /api/vaults/delete", op(s, func(ctx context.Context, sess *manager.Session, in vaultRef) (any, error) {
 		return nil, sess.DeleteVault(ctx, in.Vault)
-	}))
-	mux.HandleFunc("POST /api/vaults/names", op(s, func(_ context.Context, sess *manager.Session, in vaultRef) (any, error) {
-		names, err := sess.VaultVarNames(in.Vault)
-		return map[string]any{"names": names}, err
-	}))
-
-	mux.HandleFunc("POST /api/envs/list", op(s, func(_ context.Context, sess *manager.Session, _ none) (any, error) {
-		return map[string]any{"envs": sess.Envs()}, nil
-	}))
-	mux.HandleFunc("POST /api/envs/get", op(s, func(_ context.Context, sess *manager.Session, in envRef) (any, error) {
-		return sess.Env(in.Env)
-	}))
-	mux.HandleFunc("POST /api/envs/preview", op(s, func(_ context.Context, sess *manager.Session, in envIn) (any, error) {
-		items, shadowed, dup := sess.Preview(in.Refs)
-		return map[string]any{"items": items, "shadowed": shadowed, "duplicates": dup}, nil
-	}))
-	mux.HandleFunc("POST /api/envs/create", op(s, func(ctx context.Context, sess *manager.Session, in envIn) (any, error) {
-		id, err := sess.CreateEnv(ctx, in.Name, in.Refs)
-		return map[string]string{"id": id}, err
-	}))
-	mux.HandleFunc("POST /api/envs/save", op(s, func(ctx context.Context, sess *manager.Session, in envIn) (any, error) {
-		return nil, sess.SaveEnv(ctx, in.Env, in.Name, in.Refs)
-	}))
-	mux.HandleFunc("POST /api/envs/delete", op(s, func(ctx context.Context, sess *manager.Session, in envRef) (any, error) {
-		return nil, sess.DeleteEnv(ctx, in.Env)
 	}))
 
 	// 列表只返回变量名和值的长度；值在用户点开或编辑某一个变量时才单独取。

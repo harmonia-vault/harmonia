@@ -5,8 +5,8 @@ import 'package:harmonia/core/account.dart';
 import 'package:harmonia/core/api.dart';
 import 'package:harmonia/core/crypto.dart';
 import 'package:harmonia/core/debug_account.dart';
-import 'package:harmonia/core/debug_vault.dart';
 import 'package:harmonia/core/debug_network.dart';
+import 'package:harmonia/core/debug_vault.dart';
 import 'package:harmonia/core/models.dart';
 import 'package:harmonia/core/vault.dart';
 
@@ -19,41 +19,39 @@ void main() {
   setUp(() => vault = DebugVault(crypto));
   tearDown(() => vault.close());
 
-  test('变量库、环境与变量的增改删跨次读取一致，删除环境同时撤销设备引用', () async {
+  test('变量库与变量的增改删跨次读取一致，删除变量库同时撤销设备授权', () async {
     final id = await vault.createVault('新的示例');
-    final envId = await vault.createEnvironment('新的示例', [EnvRef(id, 'all')]);
     await vault.setVariable(id, 'TOKEN', 'demo-only', '');
     await vault.setVariable(id, 'TOKEN', 'changed', '  用途说明  ');
     await vault.renameVault(id, '已改名');
     final device = vault.devices.last;
-    await vault.updateGrants(device, [Grant(envId, 'rw', 0)]);
+    await vault.updateGrants(device, [Grant(id, 'rw', 0)]);
     await vault.sync();
     expect(vault.vaultName(id), '已改名');
     expect(values(vault, id), {'TOKEN': 'changed'});
     expect(vault.entries(id)['TOKEN']!.note, '用途说明');
-    expect(vault.environment(envId).items.single.name, 'TOKEN');
-    expect(vault.devices.last.grants.single.envId, envId);
-    await vault.saveEnvironment(envId, '改名后的环境', [
-      EnvRef(id, 'all', items: const [RefItem('TOKEN', 'RENAMED')]),
-    ]);
-    expect(vault.envEntries(envId).keys, ['RENAMED']);
+    expect(vault.devices.last.grants.single.vaultId, id);
     await vault.deleteVariable(id, 'TOKEN');
     expect(values(vault, id), isEmpty);
-    await vault.deleteEnvironment(envId);
-    expect(vault.environments.where((e) => e.id == envId), isEmpty);
-    expect(vault.vaults.any((v) => v.id == id), isTrue);
-    expect(vault.devices.last.grants, isEmpty);
     await vault.deleteVault(id);
+    expect(vault.vaults.where((v) => v.id == id), isEmpty);
     expect(vault.cache.variables.containsKey(id), isFalse);
+    expect(vault.devices.last.grants, isEmpty);
   });
 
-  test('示例里有被遮住的同名变量和已失效的引用；保存时拒绝重名', () async {
-    final merged = vault.environment('debug-env-4');
-    expect(merged.shadowed.single.name, 'MODEL');
-    expect(vault.envDef('debug-env-4')!.refs.last.missing, isTrue);
-    final both = [const EnvRef('debug-vault-2', 'all'), const EnvRef('debug-vault-4', 'all')];
-    expect(vault.previewEnvironment(both).duplicates, ['MODEL']);
-    await expectLater(vault.createEnvironment('重名', both), throwsA(isA<VaultException>()));
+  test('变量库名称不允许重复（不区分大小写）', () async {
+    await vault.createVault('MyVault');
+    await expectLater(vault.createVault('  myvault '), throwsA(isA<VaultException>()));
+  });
+
+  test('临时解锁支持按变量库锁定和全部锁定', () async {
+    expect((await vault.authorizations(deviceId: 'debug-mac')).length, 2);
+    await vault.endAllAuthorizations(deviceId: 'debug-mac', vaultId: 'debug-vault-2');
+    final left = await vault.authorizations(deviceId: 'debug-mac');
+    expect(left.length, 1);
+    expect(left.single.items.single.vaultId, 'debug-vault-3');
+    await vault.endAllAuthorizations(deviceId: 'debug-mac');
+    expect(await vault.authorizations(deviceId: 'debug-mac'), isEmpty);
   });
 
   test('解不开的变量单独列出，可以删除或重新写入，其他变量不受影响', () async {
@@ -74,11 +72,11 @@ void main() {
     final request = (await operations.pendingPairings()).singleWhere((p) => p.authorized);
     final qr = pairingQr(request.id, pairingFingerprint(request.id, request.signPub, request.boxPub, request.rootPub));
     expect((await operations.pairingFromQr(qr)).id, request.id);
-    await operations.approvePairing(request, asManager: false, grants: [Grant('debug-env-1', 'ro', 0)]);
+    await operations.approvePairing(request, asManager: false, grants: [Grant('debug-vault-1', 'ro', 0)]);
     expect((await operations.pendingPairings()).where((p) => p.authorized), isEmpty);
     await operations.renameDevice(request.id, '已批准电脑');
     await operations.setSystemVars(request.id, true);
-    await operations.setActivation(request.id, [Grant('debug-env-1', 'ro', 0, active: false)]);
+    await operations.setActivation(request.id, [Grant('debug-vault-1', 'ro', 0, active: false)]);
     final device = operations.devices.last;
     expect(device.name, '已批准电脑');
     expect(device.systemVars, isTrue);
@@ -87,7 +85,7 @@ void main() {
     expect(operations.devices.where((d) => d.id == request.id), isEmpty);
   });
 
-  test('Shell 开关只改变示例设备，离线设备保持等待且不改变环境授权', () async {
+  test('Shell 开关只改变示例设备，离线设备保持等待且不改变变量库授权', () async {
     final Vault operations = vault;
     final device = operations.devices.singleWhere((d) => d.id == 'debug-mac');
     final grants = device.grants.map((g) => g.toJson()).toList();
@@ -111,7 +109,7 @@ void main() {
     await expectLater(vault.deleteVault('debug-vault-1'), throwsA(isA<VaultException>()));
     expect(values(vault, 'debug-vault-1'), original);
     vault.reset(scenario: DebugScenario.empty);
-    expect(vault.environments, isEmpty);
+    expect(vault.vaults, isEmpty);
     vault.reset();
     expect(values(vault, 'debug-vault-1'), original);
     final other = DebugVault(crypto);
@@ -137,7 +135,7 @@ void main() {
     expect(await vault.rotationCompleted(rotation.key), isTrue);
     await account.completeAccountReset(server, session.email, 'flow', '12345678');
     expect(vault.paired, isFalse);
-    expect(vault.environments, isEmpty);
+    expect(vault.vaults, isEmpty);
   });
 
   test('未模拟的请求在发送边界被拒绝', () async {

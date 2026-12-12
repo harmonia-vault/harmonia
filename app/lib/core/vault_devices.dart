@@ -5,11 +5,8 @@ mixin VaultDevices {
   HCrypto get crypto;
   ApiClient? get api;
   LocalConfig? get config;
-  List<Environment> get environments;
   List<VaultInfo> get vaults;
-  List<EnvDef> get envDefs;
   SignKey _root();
-  Environment environment(String id);
   Future<void> sync({bool full = false});
   Uint8List _verifiedBoxPub(String deviceId, String kind, String signPub, String boxPub, String cert);
   List<Map<String, dynamic>> _sealVaults(Iterable<String> vaultIds, String recipient, Uint8List boxPub);
@@ -78,8 +75,8 @@ mixin VaultDevices {
     throw VaultException('没有找到匹配的配对请求。请确认核对码正确，并且对方的配对还没有过期（5 分钟）。');
   }
 
-  /// 批准配对。asManager=true 时新设备成为管理设备，拥有全部变量库；否则按 [grants] 授权环境，
-  /// 开启本机解密的环境附上它引用的变量库的封装。
+  /// 批准配对。asManager=true 时新设备成为管理设备，拥有全部变量库；否则按 [grants] 授权变量库，
+  /// 开启本机解密的变量库附上封装。
   Future<void> approvePairing(PairingRequest p, {required bool asManager, List<Grant> grants = const []}) async {
     final r = _root();
     _checkPairing(p);
@@ -109,8 +106,8 @@ mixin VaultDevices {
 
   // ---- 设备管理 ----
 
-  /// 整体替换一台设备的授权。开启了本机解密的环境要附上它引用的全部变量库的封装（先校验设备证书），
-  /// 服务端删掉不再用到的（设计文档 17.2）。
+  /// 整体替换一台设备的授权。开启了本机解密的变量库附上封装（先校验设备证书），
+  /// 服务端删掉不再用到的。
   Future<void> updateGrants(DeviceInfo d, List<Grant> grants) async {
     final local = _localVaults(grants);
     final envelopes = local.isEmpty
@@ -173,14 +170,14 @@ mixin VaultDevices {
     }
   }
 
-  /// 按顺序设置某台设备各环境的激活状态，排在前面的环境提供同名变量（docs/protocol.md 3.2）。
+  /// 按顺序设置某台设备各变量库的激活状态，排在前面的变量库提供同名变量（docs/protocol.md 3.2）。
   Future<void> setActivation(String deviceId, List<Grant> ordered) async {
     await api!.device(
       'PUT',
       '/api/v1/devices/$deviceId/activation',
       body: {
-        'envs': [
-          for (final g in ordered) {'environmentId': g.envId, 'active': g.active},
+        'vaults': [
+          for (final g in ordered) {'vaultId': g.vaultId, 'active': g.active},
         ],
       },
     );

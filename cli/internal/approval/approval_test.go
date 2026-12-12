@@ -72,12 +72,12 @@ func setup(t *testing.T) (*phone, *Requester, *bytes.Buffer) {
 	return p, r, out
 }
 
-var items = []api.ApprovalItem{{EnvironmentID: "env", Name: "LLM_KEY"}, {EnvironmentID: "env", Name: "MODEL"}}
+var items = []api.ApprovalItem{{VaultID: "v", Name: "OPENAI_API_KEY"}, {VaultID: "v", Name: "MODEL"}}
 
 func values(id string) []Value {
 	return []Value{
-		{EnvironmentID: "env", Name: "LLM_KEY", VaultID: "v", Source: "OPENAI_API_KEY", Plain: Plain{Value: "sk-1"}},
-		{EnvironmentID: "env", Name: "MODEL", VaultID: "v", Source: "MODEL", Plain: Plain{Value: "m"}},
+		{VaultID: "v", Name: "OPENAI_API_KEY", Plain: Plain{Value: "sk-1"}},
+		{VaultID: "v", Name: "MODEL", Plain: Plain{Value: "m"}},
 	}
 }
 
@@ -98,6 +98,18 @@ func TestReadApproved(t *testing.T) {
 	}
 }
 
+func TestReadAllowsWholeVaultUnlock(t *testing.T) {
+	p, r, _ := setup(t)
+	p.decide = func(id string, d api.ApprovalDetail, _ string) api.Event {
+		extra := append(values(id), Value{VaultID: "v", Name: "EXTRA_IN_SAME_VAULT", Plain: Plain{Value: "ex"}})
+		return p.grant(d, Grant{RequestID: id, Scope: ScopeAll, ExpiresAt: 0, Values: extra})
+	}
+	g, err := r.Read(context.Background(), items)
+	if err != nil || len(g.Values) != 3 {
+		t.Fatalf("非仅这一次批准应允许顺手解锁同变量库的其余变量：%+v %v", g, err)
+	}
+}
+
 func TestReadRejectsBadGrant(t *testing.T) {
 	cases := map[string]func(p *phone, id string, d api.ApprovalDetail) api.Event{
 		"不是 root 签名": func(p *phone, id string, d api.ApprovalDetail) api.Event {
@@ -107,9 +119,13 @@ func TestReadRejectsBadGrant(t *testing.T) {
 		"请求 ID 不同": func(p *phone, id string, d api.ApprovalDetail) api.Event {
 			return p.grant(d, Grant{RequestID: "other", Scope: ScopeOnce, Values: values(id)})
 		},
-		"多给了变量": func(p *phone, id string, d api.ApprovalDetail) api.Event {
-			v := append(values(id), Value{EnvironmentID: "env", Name: "EXTRA"})
+		"仅这一次多给了变量": func(p *phone, id string, d api.ApprovalDetail) api.Event {
+			v := append(values(id), Value{VaultID: "v", Name: "EXTRA"})
 			return p.grant(d, Grant{RequestID: id, Scope: ScopeOnce, Values: v})
+		},
+		"整库解锁夹带非本次请求的变量库": func(p *phone, id string, d api.ApprovalDetail) api.Event {
+			v := append(values(id), Value{VaultID: "other", Name: "EXTRA"})
+			return p.grant(d, Grant{RequestID: id, Scope: ScopeAll, Values: v})
 		},
 		"少给了变量": func(p *phone, id string, d api.ApprovalDetail) api.Event {
 			return p.grant(d, Grant{RequestID: id, Scope: ScopeOnce, Values: values(id)[:1]})
@@ -150,8 +166,8 @@ func TestWriteSealsForEachManager(t *testing.T) {
 	p, r, out := setup(t)
 	other := hc.BoxKeyFromSeed(hc.Random(32))
 	managers := []api.ManagerKey{{ID: "m1", BoxPub: hc.B64(p.manager.Pub[:])}, {ID: "m2", BoxPub: hc.B64(other.Pub[:])}}
-	set := []SetItem{{ApprovalItem: api.ApprovalItem{EnvironmentID: "env", Name: "NEW", VaultID: "v"}, Plain: map[string]string{"value": "x"}}}
-	del := []api.ApprovalItem{{EnvironmentID: "env", Name: "OLD"}}
+	set := []SetItem{{ApprovalItem: api.ApprovalItem{VaultID: "v", Name: "NEW"}, Plain: map[string]string{"value": "x"}}}
+	del := []api.ApprovalItem{{VaultID: "v", Name: "OLD"}}
 	p.decide = func(id string, d api.ApprovalDetail, payload string) api.Event {
 		if d.Kind != "write" || d.EphPub != "" || len(d.Items) != 1 || d.Items[0].VaultID != "v" || d.Delete[0].Name != "OLD" {
 			t.Fatalf("%+v", d)
@@ -189,7 +205,7 @@ func TestWriteSealsForEachManager(t *testing.T) {
 func TestWriteDeleteOnlyEncodesEmptySetArray(t *testing.T) {
 	p, r, _ := setup(t)
 	managers := []api.ManagerKey{{ID: "m1", BoxPub: hc.B64(p.manager.Pub[:])}}
-	del := []api.ApprovalItem{{EnvironmentID: "env", Name: "OLD"}}
+	del := []api.ApprovalItem{{VaultID: "v", Name: "OLD"}}
 	p.decide = func(id string, _ api.ApprovalDetail, payload string) api.Event {
 		var pl struct {
 			Sealed []struct{ ManagerID, Sealed string }

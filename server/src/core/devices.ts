@@ -40,15 +40,15 @@ export function deviceRoutes(app: Hono, deps: Deps) {
     await requireDevice(c, deps, { manager: true });
     const a = requireInitialized(sql);
     const t = target(sql, id(c.req.param("id"), "设备 ID"));
-    if (t.kind !== "client") throw bad("管理设备拥有全部环境的权限，不需要单独授权。");
+    if (t.kind !== "client") throw bad("管理设备拥有全部变量库的权限，不需要单独授权。");
     const body = await readJson(c);
     const grants = parseGrants(body.grants);
     const envelopes = await parseEnvelopes(a.root_pub, t.id, body.envelopes);
     sql.transaction(() => {
       target(sql, t.id);
-      const wanted = new Set(grants.map((g) => g.environmentId));
-      for (const g of sql.all<{ environment_id: string }>(`SELECT environment_id FROM grants WHERE device_id = ?`, t.id)) {
-        if (!wanted.has(g.environment_id)) sql.run(`DELETE FROM grants WHERE device_id = ? AND environment_id = ?`, t.id, g.environment_id);
+      const wanted = new Set(grants.map((g) => g.vaultId));
+      for (const g of sql.all<{ vault_id: string }>(`SELECT vault_id FROM grants WHERE device_id = ?`, t.id)) {
+        if (!wanted.has(g.vault_id)) sql.run(`DELETE FROM grants WHERE device_id = ? AND vault_id = ?`, t.id, g.vault_id);
       }
       const seq = bump(sql);
       writeGrants(sql, t.id, grants, seq);
@@ -65,10 +65,10 @@ export function deviceRoutes(app: Hono, deps: Deps) {
     const param = c.req.param("id");
     if (param !== "self" && d.kind !== "manager") throw forbidden("只有管理设备可以修改其他设备。");
     const t = param === "self" ? d : target(sql, id(param, "设备 ID"));
-    if (t.kind !== "client") throw bad("管理设备可以访问全部环境，没有激活设置。");
+    if (t.kind !== "client") throw bad("管理设备可以访问全部变量库，没有激活设置。");
     const body = await readJson(c);
     sql.transaction(() => {
-      writeActivation(sql, t.id, body.envs, deps.now());
+      writeActivation(sql, t.id, body.vaults, deps.now());
       bump(sql);
     });
     deps.notifier.send("all", { type: "changed", seq: headSeq(sql) });

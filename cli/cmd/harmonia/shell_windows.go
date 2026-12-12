@@ -99,7 +99,7 @@ func shellInstall(ctx context.Context, a *app.App, yes bool) error {
 	if !st.Enabled {
 		fmt.Println("将把 Harmonia 同步的变量写入 Windows 的用户环境变量（“系统属性 → 环境变量”里的用户变量）：")
 		fmt.Println("  · 变量明文存在注册表里，之后你启动的任何程序都能读到；已经打开的终端和程序需要重开。")
-		fmt.Println("  · 已有的同名用户变量会先记下原值，变量删除、环境停用、退出登录或卸载时恢复。")
+		fmt.Println("  · 已有的同名用户变量会先记下原值，变量删除、变量库停用、退出登录或卸载时恢复。")
 		fmt.Println("  · Path、TEMP 这类系统自身使用的变量默认不写入。")
 		fmt.Println("多数情况下用 harmonia exec -- <命令> 只把变量交给要用的程序就够了。")
 		if !yes && !confirm("仍要开启？") {

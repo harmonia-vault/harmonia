@@ -3,11 +3,11 @@ import 'package:flutter/material.dart';
 
 import '../app/controller.dart';
 import '../core/models.dart';
-import 'approval.dart' show AuthorizationsSection;
 import 'approval_list.dart';
 import 'device_grants.dart';
 import 'device_update.dart';
 import 'device_shell.dart';
+import 'temp_unlocks.dart';
 import 'vaults.dart' show askName, LeaveWhenGone;
 import 'lock.dart';
 import 'pairing.dart';
@@ -75,14 +75,14 @@ class _DevicesTabState extends State<DevicesTab> {
             subtitle: Text(
               d.isManager
                   ? '${platformName(d.platform)} · ${formatTime(d.lastSeenAt)}活动'
-                  : '${d.grants.length} 个环境 · ${formatTime(d.lastSeenAt)}活动',
+                  : '${d.grants.length} 个变量库 · ${formatTime(d.lastSeenAt)}活动',
             ),
             trailing: const ListRowChevron(),
-            selected: WorkspaceScope.maybeOf(context)?.selected[2]?.id == 'device:${d.id}',
+            selected: WorkspaceScope.maybeOf(context)?.selected[1]?.id == 'device:${d.id}',
             onTap: () => selectWorkspaceEntry(
               context,
               WorkspaceEntry(
-                tab: 2,
+                tab: 1,
                 id: 'device:${d.id}',
 
                 page: (_) => DevicePage(c: c, deviceId: d.id),
@@ -141,7 +141,7 @@ class _DevicesTabState extends State<DevicesTab> {
                     await openWorkspaceEntry(
                       context,
                       WorkspaceEntry(
-                        tab: 2,
+                        tab: 1,
                         id: 'pairing:${p.id}',
 
                         page: (_) => ReviewPairingPage(c: c, request: p, scanned: false),
@@ -261,7 +261,7 @@ class _DevicePageState extends State<DevicePage> with LeaveWhenGone {
           ),
           if (!d.isManager) ...[
             DeviceGrants(c: c, deviceId: d.id),
-            AuthorizationsSection(c: c, device: d),
+            TempUnlocksCard(c: c, device: d),
             DeviceShellSection(c: c, device: d),
             CliUpdateSection(c: c, deviceId: d.id),
             if (d.platform == 'windows') ...[
@@ -278,7 +278,7 @@ class _DevicePageState extends State<DevicePage> with LeaveWhenGone {
           ] else
             const Padding(
               padding: EdgeInsets.only(top: Space.lg),
-              child: Banner2('管理设备可以访问全部变量库和环境，并能批准和移除其他设备。'),
+              child: Banner2('管理设备可以访问全部变量库，并能批准和移除其他设备。'),
             ),
           if (!me) ...[
             const SizedBox(height: Space.xl),

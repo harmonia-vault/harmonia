@@ -107,8 +107,8 @@ func TestAccessControl(t *testing.T) {
 		t.Errorf("令牌不对时应当拒绝：%d", status)
 	}
 	// 没有解锁时，数据接口一律拒绝。
-	if status, out, _ := c.do("POST", "/api/envs/list", `{}`, auth); status != 409 || out["error"] != "locked" {
-		t.Errorf("没有解锁时不应能读取环境：%d %v", status, out)
+	if status, out, _ := c.do("POST", "/api/vaults/list", `{}`, auth); status != 409 || out["error"] != "locked" {
+		t.Errorf("没有解锁时不应能读取变量库：%d %v", status, out)
 	}
 	if status, out, _ := c.do("POST", "/api/unlock", `{"passphrase":"whatever-1A"}`, auth); status != 400 || !strings.Contains(out["message"].(string), "还没有管理登录") {
 		t.Errorf("没有管理登录时解锁应当说明原因：%d %v", status, out)

@@ -49,7 +49,7 @@ class _CompactTabsState extends State<CompactTabs> {
     final trailing = bar.edge == GlassVerticalBarEdge.trailing;
     final inset = bar.width - GlassVerticalBarMetrics.inset - GlassVerticalBarMetrics.controlExtent;
     Widget icon(int i) =>
-        Badge(isLabelVisible: i == 2 && widget.badge > 0, label: Text('${widget.badge}'), child: Icon(widget.icons[i]));
+        Badge(isLabelVisible: i == 1 && widget.badge > 0, label: Text('${widget.badge}'), child: Icon(widget.icons[i]));
     return LayoutBuilder(
       builder: (context, constraints) => WindowChrome(
         size: constraints.biggest,

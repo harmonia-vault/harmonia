@@ -125,7 +125,7 @@ void main() {
       expect(vault.config, isNull);
       expect(vault.signKey, isNull);
       expect(vault.boxKey, isNull);
-      expect(vault.environments, isEmpty);
+      expect(vault.vaults, isEmpty);
     });
   }
 }

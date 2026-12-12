@@ -1,14 +1,16 @@
-// 变量库详情（变量）、新建变量库，以及环境详情和变量库详情共用的变量列表。
+// 变量库详情（变量、可访问设备、变量库 ID）、新建变量库，以及变量列表。
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app/controller.dart';
 import '../app/platform.dart';
 import '../core/crypto.dart' show VarEntry;
+import '../core/models.dart';
 import 'app_scope.dart';
-import 'env_page.dart' show EnvironmentPage, refSummary;
+import 'devices.dart' show DevicePage, platformIcon;
 import 'glass.dart';
 import 'glass_overlays.dart';
+import 'grant_sheet.dart' show draftOf, grantSummary;
 import 'list_row.dart';
 import 'theme.dart';
 import 'variable_edit.dart';
@@ -54,15 +56,14 @@ Future<void> createVaultFlow(BuildContext context, AppController c) async {
       WorkspaceEntry(
         tab: 0,
         id: 'vault:$id',
-
         page: (_) => VaultPage(c: c, vaultId: id!),
       ),
     );
   }
 }
 
-/// 列表里的一个变量。[entry] 为 null 表示解不开；[origin] 是附加说明（例如“来自 OpenAI”）。
-typedef VarRow = ({String name, VarEntry? entry, String? origin, VoidCallback onTap});
+/// 列表里的一个变量。[entry] 为 null 表示解不开。
+typedef VarRow = ({String name, VarEntry? entry, VoidCallback onTap});
 
 /// 变量列表：值默认隐藏，可以显示和复制。
 class VariableList extends StatefulWidget {
@@ -110,7 +111,6 @@ class _VariableListState extends State<VariableList> {
                         style: TextStyle(color: p.mute, fontSize: 13),
                       ),
                   ],
-                  if (r.origin != null) Text(r.origin!, style: TextStyle(color: p.mute, fontSize: 13)),
                 ],
               ),
               onTap: r.onTap,
@@ -243,7 +243,7 @@ class _VaultPageState extends State<VaultPage> with LeaveWhenGone {
 
   void _edit([String? name]) => editVariable(context, c, widget.vaultId, name: name);
 
-  Future<void> _menu(String action, String name, List<String> usedBy) async {
+  Future<void> _menu(String action, String name) async {
     if (action == 'rename') {
       final next = await askName(context, title: '重命名变量库', initial: name);
       if (next == null || !mounted) return;
@@ -252,12 +252,8 @@ class _VaultPageState extends State<VaultPage> with LeaveWhenGone {
       final ok = await confirmDialog(
         context,
         title: '删除变量库“$name”？',
-        body: [
-          '其中的全部变量会被删除，电脑在下次同步时移除这些变量。',
-          if (usedBy.isNotEmpty) '用到它的环境（${usedBy.join('、')}）会显示引用已失效，需要编辑后移除。',
-          '此操作无法撤销。',
-        ].join('\n'),
-        ok: '删除',
+        body: '其中的全部变量会被删除，已授权的电脑在下次同步时移除这些变量。\n此操作无法撤销。',
+        ok: '删除变量库',
         danger: true,
       );
       if (!ok || !mounted) return;
@@ -281,7 +277,12 @@ class _VaultPageState extends State<VaultPage> with LeaveWhenGone {
       error = errorText(e);
     }
     final names = [...values.keys, ...broken]..sort();
-    final envs = c.vault.envDefs.where((e) => e.refs.any((r) => r.vaultId == widget.vaultId)).toList();
+    final granted = <(DeviceInfo, Grant)>[
+      for (final d in c.vault.devices)
+        if (!d.isManager)
+          for (final g in d.grants)
+            if (g.vaultId == widget.vaultId) (d, g),
+    ];
     return AppPage(
       appBar: AppBarSurface(
         title: Text(name),
@@ -289,7 +290,7 @@ class _VaultPageState extends State<VaultPage> with LeaveWhenGone {
           GlassBarItem.icon(id: '添加变量', label: '添加变量', icon: const Icon(Icons.add), onTap: _edit),
           appBarMenu(
             semanticLabel: '变量库操作',
-            onSelected: (a) => _menu(a, name, [for (final e in envs) e.name]),
+            onSelected: (a) => _menu(a, name),
             items: const [
               (value: 'rename', label: '重命名', icon: Icons.edit_outlined, danger: false),
               (value: 'delete', label: '删除变量库', icon: Icons.delete_outline, danger: true),
@@ -303,33 +304,30 @@ class _VaultPageState extends State<VaultPage> with LeaveWhenGone {
           if (error != null) Banner2(error, warn: true),
           SectionTitle('变量（${names.length}）'),
           if (names.isEmpty)
-            const EmptyState(icon: Icons.key_off_outlined, title: '还没有变量', body: '添加 API Key 等变量后，用到这个变量库的环境会自动包含它们。')
+            const EmptyState(icon: Icons.key_off_outlined, title: '还没有变量', body: '添加 API Key 等变量后，已授权的电脑即可按需取用。')
           else
-            VariableList(
-              rows: [for (final n in names) (name: n, entry: values[n], origin: null, onTap: () => _edit(n))],
-            ),
-          SectionTitle('用到它的环境（${envs.length}）'),
-          if (envs.isEmpty)
-            Text(tidy('还没有环境引用这个变量库。电脑只能通过环境使用变量，可以在“环境”里新建或编辑环境。'), style: TextStyle(color: context.palette.mute))
+            VariableList(rows: [for (final n in names) (name: n, entry: values[n], onTap: () => _edit(n))]),
+          SectionTitle('可访问的电脑（${granted.length}）'),
+          if (granted.isEmpty)
+            Text(tidy('还没有授权给任何电脑。可以在“设备”里打开对应电脑并添加这个变量库。'), style: TextStyle(color: context.palette.mute))
           else
             Card(
               child: Column(
                 children: [
-                  for (final (i, e) in envs.indexed) ...[
+                  for (final (i, (d, g)) in granted.indexed) ...[
                     if (i > 0) const Divider(),
                     ListTile(
                       contentPadding: listRowPadding,
-                      leading: const Icon(Icons.layers_outlined),
-                      title: Text(e.name),
-                      subtitle: Text(refSummary(e.refs.firstWhere((r) => r.vaultId == widget.vaultId))),
+                      leading: Icon(platformIcon(d.platform)),
+                      title: Text(d.name),
+                      subtitle: grantSummary(context, draftOf(g), active: g.active),
                       trailing: const ListRowChevron(),
                       onTap: () => openWorkspaceEntry(
                         context,
                         WorkspaceEntry(
                           tab: 1,
-                          id: 'env:${e.id}',
-
-                          page: (_) => EnvironmentPage(c: c, envId: e.id),
+                          id: 'device:${d.id}',
+                          page: (_) => DevicePage(c: c, deviceId: d.id),
                         ),
                       ),
                     ),
@@ -341,7 +339,7 @@ class _VaultPageState extends State<VaultPage> with LeaveWhenGone {
             context,
             label: '变量库 ID',
             id: widget.vaultId,
-            usage: '电脑上用 harmonia var set --vault ${widget.vaultId} 变量名 新增或修改变量。',
+            usage: '电脑上可直接用变量库名“$name”或此 ID，例如 harmonia var set ${widget.vaultId} 变量名，或在 harmonia.toml 中引用。',
           ),
         ],
       ),

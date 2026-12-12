@@ -12,11 +12,10 @@ type ManagerKey struct {
 	Cert    string `json:"cert"`
 }
 
-// ApprovalItem 是批准请求里的一个变量：环境 ID 和环境里的名字；新增变量时带变量库。
+// ApprovalItem 是批准请求里的一个变量：变量库 ID 和变量名。
 type ApprovalItem struct {
-	EnvironmentID string `json:"environmentId"`
-	Name          string `json:"name"`
-	VaultID       string `json:"vaultId,omitempty"`
+	VaultID string `json:"vaultId"`
+	Name    string `json:"name"`
 }
 
 // ApprovalDetail 是批准请求的内容，签名和请求码都按它序列化后的原文计算。
@@ -37,13 +36,15 @@ type ApprovalResult struct {
 	Sig    string `json:"sig"`
 }
 
-// Authorization 是一项正在生效的授权（服务端的记录，只用于显示和结束）。
+// Authorization 是一项正在生效的临时解锁（服务端的记录，只用于显示和结束）。
 type Authorization struct {
 	ID        string         `json:"id"`
 	DeviceID  string         `json:"deviceId"`
 	Items     []ApprovalItem `json:"items"`
 	Scope     string         `json:"scope"`
+	Context   string         `json:"context"`
 	ExpiresAt int64          `json:"expiresAt"`
+	CreatedAt int64          `json:"createdAt"`
 }
 
 // CreateApproval 提交批准请求，返回请求的到期时间。
@@ -80,14 +81,23 @@ func (c *Client) ApprovalStatus(ctx context.Context, id string) (Event, error) {
 	return Event{Type: out.Status, Result: out.Result}, err
 }
 
-// Authorizations 列出这台设备正在生效的授权。
+// Authorizations 列出这台设备正在生效的临时解锁。
 func (c *Client) Authorizations(ctx context.Context) ([]Authorization, error) {
 	var out struct{ Authorizations []Authorization }
 	err := c.Device(ctx, "GET", "/api/v1/authorizations", nil, &out, nil)
 	return out.Authorizations, err
 }
 
-// EndAuthorization 结束一项授权。
+// EndAuthorization 结束一项临时解锁。
 func (c *Client) EndAuthorization(ctx context.Context, id string) error {
 	return c.Device(ctx, "POST", "/api/v1/authorizations/"+id+"/end", map[string]string{}, nil, nil)
+}
+
+// EndAllAuthorizations 结束本机的全部临时解锁（vaultID 非空时仅结束该变量库）。
+func (c *Client) EndAllAuthorizations(ctx context.Context, vaultID string) error {
+	body := map[string]string{}
+	if vaultID != "" {
+		body["vaultId"] = vaultID
+	}
+	return c.Device(ctx, "POST", "/api/v1/authorizations/end-all", body, nil, nil)
 }

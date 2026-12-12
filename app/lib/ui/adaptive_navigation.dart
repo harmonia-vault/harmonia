@@ -16,20 +16,19 @@ class AdaptiveNavigation extends StatelessWidget {
     final p = context.palette;
     const icons = [
       CupertinoIcons.archivebox,
-      CupertinoIcons.square_stack_3d_up,
       CupertinoIcons.device_laptop,
       CupertinoIcons.gear_alt,
     ];
-    const labels = ['变量库', '环境', '设备', '设置'];
+    const labels = ['变量库', '设备', '设置'];
     if (GlassVerticalBar.maybeOf(context)?.collapsesTabBar == true) {
       return CompactTabs(selected: selected, onSelected: onSelected, icons: icons, labels: labels, badge: badge);
     }
     final height = 60 + (MediaQuery.textScalerOf(context).scale(11) - 11).clamp(0, 40) * 1.5;
     final bar = GlassTabBar.bottom(
       tabs: [
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < 3; i++)
           GlassTab(
-            icon: Badge(isLabelVisible: i == 2 && badge > 0, label: Text('$badge'), child: Icon(icons[i])),
+            icon: Badge(isLabelVisible: i == 1 && badge > 0, label: Text('$badge'), child: Icon(icons[i])),
             label: labels[i],
           ),
       ],

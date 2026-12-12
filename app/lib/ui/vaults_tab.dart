@@ -17,12 +17,14 @@ class VaultsTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final vaults = c.vault.vaults;
     String subtitle(String vaultId) {
-      final used = [
-        for (final e in c.vault.envDefs)
-          if (e.refs.any((r) => r.vaultId == vaultId)) e.name,
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final devices = [
+        for (final d in c.vault.devices)
+          if (!d.isManager && d.grants.any((g) => g.vaultId == vaultId && (g.expiresAt == 0 || g.expiresAt > now)))
+            d.name,
       ];
       final n = '${c.vault.variableNames(vaultId).length} 个变量';
-      return used.isEmpty ? '$n · 没有环境用到' : '$n · 用在 ${used.join('、')}';
+      return devices.isEmpty ? '$n · 尚未授权给电脑' : '$n · 已授权 ${devices.length} 台电脑';
     }
 
     return AppTabPage(

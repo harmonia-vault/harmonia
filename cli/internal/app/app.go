@@ -130,7 +130,20 @@ func (a *App) Sync(ctx context.Context) error {
 	}
 	_, err = a.writeEnvLocked(cache)
 	reportErr := a.reportShellState(ctx, cache.ShellEnabled, err, res.Self.ShellState)
+	// 本机没有保管进程在运行时（例如重启或异常退出），顺手清理服务端残留的临时解锁记录。
+	if hasRemoteVault(cache) && !keeper.Running(a.Dir.Path) {
+		_ = a.Client.EndAllAuthorizations(ctx, "")
+	}
 	return errors.Join(err, reportErr)
+}
+
+func hasRemoteVault(cache *state.Cache) bool {
+	for _, v := range cache.Vaults {
+		if !v.LocalDecrypt {
+			return true
+		}
+	}
+	return false
 }
 
 // pruneOverridesLocked 删除已无法访问的环境（授权被撤销或环境被删除）留下的本机覆盖（设计文档 19.2）。
@@ -229,6 +242,6 @@ func (a *App) writeEnvLocked(cache *state.Cache) (bool, error) {
 	if a.Keys == nil {
 		return false, nil
 	}
-	vars, _ := vault.Merge(cache, a.Keys, vault.ActiveIDs(cache), ov, nil, nowMs())
+	vars, _ := vault.ShellVars(cache, a.Keys, ov, nowMs())
 	return publish(a.Dir, cache, vars)
 }

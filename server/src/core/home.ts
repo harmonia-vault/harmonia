@@ -247,7 +247,7 @@ ${qrCode(origin)}
 
 <h2>它是怎么工作的</h2>
 <div class="flow">
-<div class="node">${PHONE}<div><h3>手机负责授权</h3><p>新电脑要扫码配对，由手机决定它能用哪些环境、用多久，随时可以撤销。</p></div></div>
+<div class="node">${PHONE}<div><h3>手机负责授权</h3><p>新电脑要扫码配对，由手机决定它能用哪些变量库、用多久，随时可以撤销。</p></div></div>
 <div class="node">${SERVER}<div><h3>服务器只存密文</h3><p>变量在手机或电脑上加密后才上传，这台服务器读不到内容。</p></div></div>
 <div class="node">${LAPTOP}<div><h3>电脑自动同步</h3><p>手机上改一次，几秒内同步到在线的电脑，在终端里直接使用。</p></div></div>
 </div>

@@ -1,76 +1,57 @@
 // 同步数据模型（docs/protocol.md 3.4）。
-import 'refs.dart';
 
-export 'refs.dart' show EnvItem, EnvRef, RefItem;
+/// 变量库名是否已被占用（去首尾空格、不区分大小写，与服务端一致）。
+bool vaultNameTaken(Iterable<String> existing, String name) {
+  final want = name.trim().toLowerCase();
+  return want.isNotEmpty && existing.any((n) => n.trim().toLowerCase() == want);
+}
 
-/// 这台设备被授权的一个环境；管理设备能看到全部环境。[items] 是服务端按引用展开的最终名字。
-class Environment {
-  Environment(
+/// 这台设备可见的一个变量库；管理设备能看到全部变量库。
+class VaultInfo {
+  VaultInfo(
     this.id,
     this.name,
-    this.role,
-    this.expiresAt, {
+    this.keyVersion, {
+    this.role = 'rw',
+    this.expiresAt = 0,
     this.localDecrypt = true,
-    this.items = const [],
-    this.shadowed = const [],
+    this.active = true,
+    this.position = 0,
+    this.names = const [],
   });
   final String id;
   final String name;
+  final int keyVersion;
   final String role;
   final int expiresAt;
   final bool localDecrypt;
-  final List<EnvItem> items;
+  final bool active;
+  final int position;
+  final List<String> names;
 
-  /// 被遮住的同名变量：“全部变量”引用的变量库后来新增了重名的变量（设计文档 17.1）。
-  final List<EnvItem> shadowed;
-
-  factory Environment.fromJson(Map<String, dynamic> j) => Environment(
+  factory VaultInfo.fromJson(Map<String, dynamic> j) => VaultInfo(
     j['id'] as String,
     j['name'] as String,
-    j['role'] as String,
-    j['expiresAt'] as int,
+    int.parse(j['keyVersion'] as String),
+    role: j['role'] as String? ?? 'rw',
+    expiresAt: j['expiresAt'] as int? ?? 0,
     localDecrypt: j['localDecrypt'] as bool? ?? true,
-    items: _items(j['items']),
-    shadowed: _items(j['shadowed']),
+    active: j['active'] as bool? ?? true,
+    position: j['position'] as int? ?? 0,
+    names: ((j['names'] as List?) ?? const []).cast<String>(),
   );
-
-  static List<EnvItem> _items(Object? raw) =>
-      ((raw as List?) ?? []).map((i) => EnvItem.fromJson((i as Map).cast<String, dynamic>())).toList();
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
+    'keyVersion': '$keyVersion',
     'role': role,
     'expiresAt': expiresAt,
     'localDecrypt': localDecrypt,
-    'items': items.map((i) => i.toJson()).toList(),
-    'shadowed': shadowed.map((i) => i.toJson()).toList(),
+    'active': active,
+    'position': position,
+    'names': names,
   };
-}
-
-/// 账号里的一个变量库（只有管理设备能看到全部）。
-class VaultInfo {
-  VaultInfo(this.id, this.name, this.keyVersion);
-  final String id;
-  final String name;
-  final int keyVersion;
-
-  factory VaultInfo.fromJson(Map<String, dynamic> j) =>
-      VaultInfo(j['id'] as String, j['name'] as String, int.parse(j['keyVersion'] as String));
-}
-
-/// 环境的定义：名字和对变量库的引用（只有管理设备能看到）。
-class EnvDef {
-  EnvDef(this.id, this.name, this.refs);
-  final String id;
-  final String name;
-  final List<EnvRef> refs;
-
-  factory EnvDef.fromJson(Map<String, dynamic> j) => EnvDef(
-    j['id'] as String,
-    j['name'] as String,
-    (j['refs'] as List).map((r) => EnvRef.fromJson((r as Map).cast<String, dynamic>())).toList(),
-  );
 }
 
 class Envelope {
@@ -92,23 +73,23 @@ class CachedVariable {
   final int keyVersion;
 }
 
-/// 一台设备对一个环境的授权。[localDecrypt] 开启时设备持有环境引用到的变量库的钥匙，可以在本机解密。
+/// 一台设备对一个变量库的授权。[localDecrypt] 开启时设备持有该变量库的钥匙，可以在本机解密。
 class Grant {
-  Grant(this.envId, this.role, this.expiresAt, {this.localDecrypt = true, this.active = true, this.position = 0});
-  final String envId;
+  Grant(this.vaultId, this.role, this.expiresAt, {this.localDecrypt = true, this.active = true, this.position = 0});
+  final String vaultId;
   final String role;
   final int expiresAt;
   final bool localDecrypt;
 
-  /// 激活状态和顺序：排在前面（position 小）的环境提供同名变量。只由服务端下发，修改授权时不提交。
+  /// 激活状态和顺序：排在前面（position 小）的变量库提供同名变量。只由服务端下发，修改授权时不提交。
   final bool active;
   final int position;
 
   Grant copyWith({bool? active}) =>
-      Grant(envId, role, expiresAt, localDecrypt: localDecrypt, active: active ?? this.active, position: position);
+      Grant(vaultId, role, expiresAt, localDecrypt: localDecrypt, active: active ?? this.active, position: position);
 
   factory Grant.fromJson(Map<String, dynamic> j) => Grant(
-    j['environmentId'] as String,
+    j['vaultId'] as String,
     j['role'] as String,
     j['expiresAt'] as int,
     localDecrypt: j['localDecrypt'] as bool? ?? true,
@@ -117,7 +98,7 @@ class Grant {
   );
 
   Map<String, dynamic> toJson() => {
-    'environmentId': envId,
+    'vaultId': vaultId,
     'role': role,
     'expiresAt': expiresAt,
     'localDecrypt': localDecrypt,
@@ -142,7 +123,7 @@ class DeviceInfo {
   /// 设备最近一次同步时上报的版本；还没有上报过，或服务端较旧时为空。
   String get version => json['version'] as String? ?? '';
 
-  /// “写入系统变量”开关，只有 Windows 上的命令行使用；较旧的服务端没有这个字段。
+  /// “写入系统变量”开关，只有 Windows 上的命令行使用。
   bool get systemVars => json['systemVars'] as bool? ?? false;
 
   /// “自动更新”开关，只有电脑上的命令行使用，由它的后台服务执行。
@@ -191,11 +172,11 @@ class PairingCode {
   String get formatted => code.length == 8 ? '${code.substring(0, 4)}-${code.substring(4)}' : code;
 }
 
-/// 本机持久化的同步缓存（只含密文与封装，没有明文）。变量按变量库 ID、再按变量库里的原名保存。
+/// 本机持久化的同步缓存（只含密文与封装，没有明文）。变量按变量库 ID、再按变量名保存。
 class SyncCache {
   int seq = 0;
   Map<String, dynamic> self = {};
-  List<Environment> environments = [];
+  List<VaultInfo> vaults = [];
   List<Envelope> envelopes = [];
   Map<String, Map<String, CachedVariable>> variables = {};
   Map<String, dynamic>? manager;
@@ -205,19 +186,10 @@ class SyncCache {
   List<DeviceInfo> get devices =>
       ((manager?['devices'] as List?) ?? []).map((d) => DeviceInfo((d as Map).cast<String, dynamic>())).toList();
 
-  /// 全部变量库，按创建先后（只有管理设备有）。
-  List<VaultInfo> get vaults =>
-      ((manager?['vaults'] as List?) ?? []).map((v) => VaultInfo.fromJson((v as Map).cast<String, dynamic>())).toList();
-
-  /// 全部环境的定义，按创建先后（只有管理设备有）。
-  List<EnvDef> get envDefs => ((manager?['environments'] as List?) ?? [])
-      .map((e) => EnvDef.fromJson((e as Map).cast<String, dynamic>()))
-      .toList();
-
   Map<String, dynamic> toJson() => {
     'seq': seq,
     'self': self,
-    'environments': environments.map((e) => e.toJson()).toList(),
+    'vaults': vaults.map((v) => v.toJson()).toList(),
     'envelopes': envelopes.map((e) => e.toJson()).toList(),
     'variables': variables.map(
       (vault, vars) => MapEntry(vault, vars.map((n, v) => MapEntry(n, {'value': v.value, 'keyVersion': v.keyVersion}))),
@@ -229,8 +201,8 @@ class SyncCache {
     final c = SyncCache()
       ..seq = j['seq'] as int
       ..self = (j['self'] as Map).cast<String, dynamic>()
-      ..environments = (j['environments'] as List)
-          .map((e) => Environment.fromJson((e as Map).cast<String, dynamic>()))
+      ..vaults = ((j['vaults'] as List?) ?? const [])
+          .map((v) => VaultInfo.fromJson((v as Map).cast<String, dynamic>()))
           .toList()
       ..envelopes = (j['envelopes'] as List).map((e) => Envelope.fromJson((e as Map).cast<String, dynamic>())).toList()
       ..manager = (j['manager'] as Map?)?.cast<String, dynamic>();

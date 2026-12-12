@@ -1,4 +1,4 @@
-// 页面调试的批准请求和正在生效的授权：全部是内存里的合成数据，不访问网络，也不做任何加解密。
+// 页面调试的批准请求和临时解锁：全部是内存里的合成数据，不访问网络，也不做任何加解密。
 import 'dart:convert';
 
 import 'vault.dart';
@@ -14,15 +14,15 @@ ApprovalRequest debugApproval({bool write = false, String deviceId = 'debug-mac'
     'cwd': '/Users/demo/projects/blog',
     'items': write
         ? [
-            {'environmentId': 'debug-env-3', 'name': 'SERVICE_TOKEN', 'vaultId': 'debug-vault-3'},
+            {'vaultId': 'debug-vault-3', 'name': 'SERVICE_TOKEN'},
           ]
         : [
-            {'environmentId': 'debug-env-2', 'name': 'LLM_KEY'},
-            {'environmentId': 'debug-env-2', 'name': 'MODEL'},
+            {'vaultId': 'debug-vault-2', 'name': 'OPENAI_API_KEY'},
+            {'vaultId': 'debug-vault-2', 'name': 'MODEL'},
           ],
     if (write)
       'delete': [
-        {'environmentId': 'debug-env-3', 'name': 'OLD_SERVICE_URL'},
+        {'vaultId': 'debug-vault-3', 'name': 'OLD_SERVICE_URL'},
       ],
   });
   return ApprovalRequest({
@@ -45,6 +45,7 @@ mixin DebugApprovals on Vault {
   final auths = <AuthorizationInfo>[];
 
   void resetApprovals() {
+    final now = DateTime.now().millisecondsSinceEpoch;
     approvals
       ..clear()
       ..add(debugApproval());
@@ -56,9 +57,14 @@ mixin DebugApprovals on Vault {
           'id': 'debug-auth-1',
           'deviceId': 'debug-mac',
           'scope': scopeTerminal,
-          'expiresAt': DateTime.now().add(const Duration(minutes: 90)).millisecondsSinceEpoch,
+          'context': 'blog · npm',
+          'expiresAt': now + 90 * 60000,
+          'createdAt': now - 5 * 60000,
           'items': [
-            {'environmentId': 'debug-env-2', 'name': 'LLM_KEY'},
+            {'vaultId': 'debug-vault-2', 'name': 'OPENAI_API_KEY'},
+            {'vaultId': 'debug-vault-2', 'name': 'MODEL'},
+            {'vaultId': 'debug-vault-2', 'name': 'ANTHROPIC_API_KEY'},
+            {'vaultId': 'debug-vault-2', 'name': 'DEEPSEEK_API_KEY'},
           ],
         }),
       )
@@ -67,9 +73,11 @@ mixin DebugApprovals on Vault {
           'id': 'debug-auth-2',
           'deviceId': 'debug-mac',
           'scope': scopeAll,
+          'context': 'api · python',
           'expiresAt': 0,
+          'createdAt': now - 20 * 60000,
           'items': [
-            {'environmentId': 'debug-env-2', 'name': 'MODEL'},
+            {'vaultId': 'debug-vault-3', 'name': 'STRIPE_KEY'},
           ],
         }),
       );
@@ -101,19 +109,58 @@ mixin DebugApprovals on Vault {
   ];
 
   @override
-  Future<void> approveRead(ApprovalRequest a, {required String scope, required int expiresAt}) async {
+  Future<void> approveRead(
+    ApprovalRequest a, {
+    required String scope,
+    required int expiresAt,
+    List<String> unlockVaults = const [],
+  }) async {
     _pending(a.id);
     approvals.removeWhere((x) => x.id == a.id);
     if (scope == scopeOnce) return;
-    auths.add(
+    final items = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    void add(String vaultId, String name) {
+      if (seen.add('$vaultId\x00$name')) items.add({'vaultId': vaultId, 'name': name});
+    }
+
+    for (final it in a.items) {
+      add(it.vaultId, it.name);
+    }
+    for (final vid in unlockVaults) {
+      for (final name in variableNames(vid)) {
+        add(vid, name);
+      }
+    }
+    if (scope == scopeAll) {
+      final kept = <AuthorizationInfo>[];
+      for (final old in auths) {
+        if (old.deviceId != a.deviceId || old.scope != scopeAll) {
+          kept.add(old);
+          continue;
+        }
+        final remain = [
+          for (final it in old.items)
+            if (!seen.contains('${it.vaultId}\x00${it.name}')) it.toJson(),
+        ];
+        if (remain.isNotEmpty) {
+          kept.add(AuthorizationInfo({...old.json, 'items': remain}));
+        }
+      }
+      auths
+        ..clear()
+        ..addAll(kept);
+    }
+    auths.insert(
+      0,
       AuthorizationInfo({
         'id': a.id,
         'deviceId': a.deviceId,
         'scope': scope,
+        'context': a.command.isEmpty ? 'demo' : a.command.split(' ').first,
         'expiresAt': expiresAt,
-        'items': [
-          for (final it in a.items) {'environmentId': it.envId, 'name': it.name},
-        ],
+        'createdAt': DateTime.now().millisecondsSinceEpoch,
+        'items': items,
       }),
     );
   }
@@ -143,5 +190,29 @@ mixin DebugApprovals on Vault {
   Future<void> endAuthorization(String id) async {
     check();
     auths.removeWhere((a) => a.id == id);
+  }
+
+  @override
+  Future<void> endAllAuthorizations({required String deviceId, String? vaultId}) async {
+    check();
+    if (vaultId == null) {
+      auths.removeWhere((a) => a.deviceId == deviceId);
+      return;
+    }
+    final next = <AuthorizationInfo>[];
+    for (final a in auths) {
+      if (a.deviceId != deviceId) {
+        next.add(a);
+        continue;
+      }
+      final remain = [
+        for (final it in a.items)
+          if (it.vaultId != vaultId) it.toJson(),
+      ];
+      if (remain.isNotEmpty) next.add(AuthorizationInfo({...a.json, 'items': remain}));
+    }
+    auths
+      ..clear()
+      ..addAll(next);
   }
 }
