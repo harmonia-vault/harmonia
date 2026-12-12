@@ -133,8 +133,8 @@ class AppController extends ChangeNotifier {
   bool setupCompleted = false;
   PendingPairing? pendingPairing;
 
-  /// 正在进行的恢复码轮换编号；网络中断后可凭它查询是否已经生效。
-  String? rotationKey;
+  /// 正在进行的恢复码轮换编号（绑定到具体的恢复码，换新码时必须换新编号）。
+  ({String code, String key})? _rotationAttempt;
   String? pendingEmail;
 
   /// 邮箱验证码绑定的流程凭证（协议 3.0）。
@@ -288,6 +288,7 @@ class AppController extends ChangeNotifier {
   /// 锁定：清除内存中的全部密钥，解锁后重新解开。
   void lockNow() {
     lockGeneration++;
+    _rotationAttempt = null;
     _lockTimer?.cancel();
     _lockTimer = null;
     _stopPush();
@@ -411,12 +412,13 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _handleRevoked() async {
+    _rotationAttempt = null;
     _stopPush();
     _forgetPush();
-    await identity.keyring.wipe();
-    await vault.wipe();
     notice = '这台手机已从账号中移除，本机数据已清除。';
     _go(Stage.signedOut);
+    await identity.keyring.wipe();
+    await vault.wipe();
   }
 
   void _startPush() {
@@ -427,42 +429,51 @@ class AppController extends ChangeNotifier {
 
   void _stopPush() {
     _pushGeneration++;
+    vault.closeListen();
     online = false;
+  }
+
+  Future<void> _refreshPairings(int gen) async {
+    try {
+      final pending = await vault.pendingPairings();
+      if (gen == _pushGeneration && !_disposed) pairings = pending;
+    } on RevokedException {
+      rethrow;
+    } catch (_) {}
   }
 
   Future<void> _pushLoop(int gen) async {
     var backoff = const Duration(seconds: 1);
-    while (gen == _pushGeneration && vault.paired) {
+    while (gen == _pushGeneration && !_disposed && vault.paired) {
       final connectedAt = DateTime.now();
       try {
-        online = true;
-        notifyListeners();
         await vault.listen(
           () async {
-            if (gen != _pushGeneration) return;
-            if (vault.isManager) {
-              try {
-                pairings = await vault.pendingPairings();
-              } catch (_) {}
-            }
-            notifyListeners();
+            if (gen != _pushGeneration || _disposed) return;
+            if (vault.isManager) await _refreshPairings(gen);
+            if (gen == _pushGeneration && !_disposed) notifyListeners();
           },
           () async {
-            if (gen != _pushGeneration) return;
-            pairings = await vault.pendingPairings();
-            notifyListeners();
+            if (gen != _pushGeneration || _disposed) return;
+            await _refreshPairings(gen);
+            if (gen == _pushGeneration && !_disposed) notifyListeners();
           },
           () async {
-            if (gen == _pushGeneration) await refreshApprovals();
+            if (gen == _pushGeneration && !_disposed) await refreshApprovals();
+          },
+          onOpen: () {
+            if (gen != _pushGeneration || _disposed) return;
+            online = true;
+            notifyListeners();
           },
         );
       } on RevokedException {
-        if (gen == _pushGeneration) await _handleRevoked();
+        if (gen == _pushGeneration && !_disposed) await _handleRevoked();
         return;
       } catch (_) {
         // 断线后重连。
       }
-      if (gen != _pushGeneration) return;
+      if (gen != _pushGeneration || _disposed) return;
       online = false;
       notifyListeners();
       if (DateTime.now().difference(connectedAt) > const Duration(minutes: 1)) {
@@ -470,19 +481,20 @@ class AppController extends ChangeNotifier {
       }
       await Future<void>.delayed(backoff);
       if (backoff < const Duration(seconds: 30)) backoff *= 2;
-      if (gen == _pushGeneration) await syncNow();
+      if (gen == _pushGeneration && !_disposed) await syncNow();
     }
   }
 
   // ---- 退出 ----
 
   Future<bool> logout({bool confirmLast = false}) async {
+    _rotationAttempt = null;
     _stopPush();
     _forgetPush();
     final online = await vault.logout(confirmLast: confirmLast);
-    await identity.keyring.wipe();
     notice = online ? null : '暂时无法连接服务器，本机数据已清除。\n请在管理设备上移除这台手机。';
     _go(Stage.signedOut);
+    await identity.keyring.wipe();
     return online;
   }
 }

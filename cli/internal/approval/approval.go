@@ -202,6 +202,9 @@ func (r *Requester) Write(ctx context.Context, managers []api.ManagerKey, set []
 		return err
 	}
 	id := hc.NewID()
+	if set == nil {
+		set = []SetItem{}
+	}
 	content, err := json.Marshal(struct {
 		RequestID string    `json:"requestId"`
 		Set       []SetItem `json:"set"`

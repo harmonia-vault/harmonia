@@ -166,14 +166,21 @@ extension Onboarding on AppController {
   Uint8List newRecoveryCode() => crypto.random(16);
 
   Future<void> rotateRecovery(Uint8List code) async {
-    rotationKey ??= crypto.newId();
-    try {
-      await vault.rotateRecovery(code, key: rotationKey);
-    } catch (e) {
-      if (!await _rotationCompleted()) rethrow;
+    final codeB64 = b64(code);
+    if (_rotationAttempt?.code != codeB64) {
+      _rotationAttempt = (code: codeB64, key: crypto.newId());
     }
-    rotationKey = null;
-    refresh();
+    final key = _rotationAttempt!.key;
+    await guard(() async {
+      try {
+        await vault.rotateRecovery(code, key: key);
+      } on RevokedException {
+        rethrow;
+      } catch (_) {
+        if (!await _rotationCompleted(key)) rethrow;
+      }
+      _rotationAttempt = null;
+    });
   }
 
   /// 恢复后的强制轮换完成：离开完成页，进入主页。
@@ -182,9 +189,9 @@ extension Onboarding on AppController {
     _onUnlocked();
   }
 
-  Future<bool> _rotationCompleted() async {
+  Future<bool> _rotationCompleted(String key) async {
     try {
-      return await vault.rotationCompleted(rotationKey!);
+      return await vault.rotationCompleted(key);
     } catch (_) {
       return false;
     }

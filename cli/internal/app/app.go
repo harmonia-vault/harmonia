@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/harmonia-vault/harmonia/cli/internal/api"
+	"github.com/harmonia-vault/harmonia/cli/internal/keeper"
 	"github.com/harmonia-vault/harmonia/cli/internal/state"
 	"github.com/harmonia-vault/harmonia/cli/internal/vault"
 )
@@ -15,6 +16,9 @@ var ErrNotPaired = errors.New("本机还没有接入账号，请先运行 harmon
 
 // ErrRevokedLocal 在设备被移除并已清除本机数据后返回。
 var ErrRevokedLocal = errors.New("这台设备已被移除，本机数据已清除。如需继续使用，请重新运行 harmonia login")
+
+// ErrDeviceChanged 在本机配置已被其他命令退出或重新接入为另一台设备时返回。
+var ErrDeviceChanged = errors.New("本机登录状态已变化")
 
 type App struct {
 	Dir    *state.Dir
@@ -58,6 +62,18 @@ func Load(requirePaired bool) (*App, error) {
 
 func nowMs() int64 { return time.Now().UnixMilli() }
 
+// sameDeviceLocked 核对磁盘上的设备 ID 与当前内存对象一致，避免后台服务在登出或重登后误写/误删。
+func (a *App) sameDeviceLocked() error {
+	cfg, err := a.Dir.Config()
+	if err != nil {
+		return err
+	}
+	if !cfg.Paired() || cfg.DeviceID != a.Config.DeviceID {
+		return ErrDeviceChanged
+	}
+	return nil
+}
+
 // Sync 拉取增量并更新缓存，再写出生效的变量；设备被移除时清除本机数据。
 func (a *App) Sync(ctx context.Context) error {
 	unlock, err := a.Dir.Lock()
@@ -65,6 +81,9 @@ func (a *App) Sync(ctx context.Context) error {
 		return err
 	}
 	defer unlock()
+	if err := a.sameDeviceLocked(); err != nil {
+		return err
+	}
 	cache, err := a.Dir.Cache()
 	if err != nil {
 		return err
@@ -144,6 +163,9 @@ func (a *App) HandleRevoked(err error) error {
 		return lerr
 	}
 	defer unlock()
+	if err := a.sameDeviceLocked(); err != nil {
+		return err
+	}
 	return a.wipeLocked()
 }
 
@@ -156,6 +178,7 @@ func (a *App) wipeLocked() error {
 
 // wipe 撤回已经写出的变量，并清除账号相关的本机数据。撤回失败也要清除密钥。
 func (a *App) wipe() error {
+	_, _ = keeper.Lock(a.Dir.Path)
 	err := unpublish(a.Dir)
 	if werr := a.Dir.Wipe(); werr != nil {
 		return werr
@@ -185,6 +208,9 @@ func (a *App) RefreshEnvFile() (bool, error) {
 		return false, err
 	}
 	defer unlock()
+	if err := a.sameDeviceLocked(); err != nil {
+		return false, err
+	}
 	cache, err := a.Dir.Cache()
 	if err != nil {
 		return false, err

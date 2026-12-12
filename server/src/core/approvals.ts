@@ -19,6 +19,7 @@ import {
   int,
   notFound,
   obj,
+  rateLimited,
   str,
   varName,
   verifyEd25519,
@@ -32,8 +33,9 @@ const RESULT_TTL = 2 * 60_000;
 const CLOCK_SKEW = 5 * 60_000;
 /** 超过这么久没有收到发起方的心跳，就当作对方已经离开（与配对相同）。 */
 const WAITER_TIMEOUT = 25_000;
-/** 每台设备同时等待批准的请求上限。 */
-const MAX_PENDING = 5;
+/** 每台设备与整个账号同时等待批准的请求上限（docs/protocol.md 3.8）。 */
+const MAX_PENDING_DEVICE = 3;
+const MAX_PENDING_ACCOUNT = 20;
 const MAX_ITEMS = 200;
 const SCOPES = ["once", "terminal", "all"] as const;
 type Scope = (typeof SCOPES)[number];
@@ -301,8 +303,14 @@ export function approvalRoutes(app: Hono, deps: Deps) {
     checkDetail(deps, d, detail);
     checkApprovalWaiters(deps, []);
     if (approvalById(deps, approvalId)) throw conflict("这个请求 ID 已经用过。");
-    const pending = sql.all(`SELECT 1 FROM approvals WHERE device_id = ? AND status = 'pending'`, d.id).length;
-    if (pending >= MAX_PENDING) throw conflict("这台电脑等待批准的请求太多，请先在手机上处理，或结束等待后重试。");
+    const pendingDevice = sql.all(`SELECT 1 FROM approvals WHERE device_id = ? AND status = 'pending'`, d.id).length;
+    if (pendingDevice >= MAX_PENDING_DEVICE) {
+      throw rateLimited("这台电脑等待批准的请求太多，请先在手机上处理，或结束等待后重试。", 60_000);
+    }
+    const pendingAccount = sql.all(`SELECT 1 FROM approvals WHERE status = 'pending'`).length;
+    if (pendingAccount >= MAX_PENDING_ACCOUNT) {
+      throw rateLimited("这个账号等待批准的请求太多，请先在手机上处理后重试。", 60_000);
+    }
     const expiresAt = now + APPROVAL_TTL;
     sql.run(
       `INSERT INTO approvals (id, device_id, kind, detail, payload, sig, status, created_at, expires_at)
@@ -321,6 +329,7 @@ export function approvalRoutes(app: Hono, deps: Deps) {
 
   app.get("/api/v1/approvals/:id/events", async (c) => {
     const d = await requireDevice(c, deps);
+    checkApprovalWaiters(deps, []);
     const a = ownApproval(d, c.req.param("id"));
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket") throw bad("需要 WebSocket 连接。");
     if (a.status !== "pending") throw conflict("这个请求已经处理过或已过期。");
@@ -348,21 +357,27 @@ export function approvalRoutes(app: Hono, deps: Deps) {
 
   app.post("/api/v1/approvals/:id/approve", async (c) => {
     await requireDevice(c, deps, { manager: true });
-    const a = pendingApproval(c.req.param("id"));
+    const approvalId = c.req.param("id");
+    const a = pendingApproval(approvalId);
     const body = await readJson(c);
     let result: Record<string, unknown> = {};
+    let scope: Scope = "once";
+    let expiresAt = 0;
     if (a.kind === "read") {
       const sealed = bin(body.sealed, "批准结果", undefined, 2_000_000);
       const sig = bin(body.sig, "签名", 64);
-      const scope = body.scope as Scope;
+      scope = body.scope as Scope;
       if (!SCOPES.includes(scope)) throw bad("授权范围只能是 once、terminal 或 all。");
-      const expiresAt = scope === "once" ? 0 : int(body.expiresAt, "到期时间");
+      expiresAt = scope === "once" ? 0 : int(body.expiresAt, "到期时间");
       const rootPub = one<{ root_pub: string }>(sql, `SELECT root_pub FROM account WHERE id = 1`)!.root_pub;
       if (!(await verifyEd25519(rootPub, await approvalGrantMsg(a.id, sealed), sig))) throw bad("批准结果的签名不对。");
       result = { sealed, sig };
-      if (scope !== "once") recordAuthorization(deps, a, scope, expiresAt);
     }
-    sql.run(`UPDATE approvals SET status = 'approved', result = ? WHERE id = ?`, JSON.stringify(result), a.id);
+    sql.transaction(() => {
+      const cur = pendingApproval(approvalId);
+      if (cur.kind === "read" && scope !== "once") recordAuthorization(deps, cur, scope, expiresAt);
+      sql.run(`UPDATE approvals SET status = 'approved', result = ? WHERE id = ?`, JSON.stringify(result), cur.id);
+    });
     deps.waiters.close(APPROVAL_KEY + a.id, { type: "approved", result });
     deps.notifier.send("managers", { type: "approval" });
     return c.json({});

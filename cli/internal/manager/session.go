@@ -128,7 +128,7 @@ func (s *Session) envelope(vaultID string, kv int, recipient string, boxPub, key
 		return api.NewEnvelope{}, err
 	}
 	return api.NewEnvelope{
-		Recipient: recipient, KeyVersion: strconv.Itoa(kv), Sealed: hc.B64(sealed),
+		VaultID: vaultID, Recipient: recipient, KeyVersion: strconv.Itoa(kv), Sealed: hc.B64(sealed),
 		Sig: hc.B64(s.root.Sign(hc.EnvelopeMsg(vaultID, kv, recipient, sealed))),
 	}, nil
 }

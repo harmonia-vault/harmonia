@@ -63,6 +63,8 @@ func Open() (*Dir, error) {
 			return nil, err
 		}
 		p = filepath.Join(home, ".harmonia")
+	} else {
+		p = filepath.Clean(p)
 	}
 	if err := os.MkdirAll(p, 0o700); err != nil {
 		return nil, err

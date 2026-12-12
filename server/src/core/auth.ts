@@ -63,22 +63,33 @@ export function authRoutes(app: Hono, deps: Deps) {
       throw new ApiError(503, "email_unavailable", "服务器没有配置发信，暂时无法注册。请联系服务器管理员。");
     }
     if (account(sql)?.root_pub) throw conflict(IN_USE);
+    if (verify) {
+      // 先检查发信额度并发送验证码，超限时保留用户之前收到的有效验证码和其他网络的流程。
+      const flow = await sendCode(deps, email, "verification", await requesterNet(c, deps));
+      sql.transaction(() => {
+        if (account(sql)?.root_pub) throw conflict(IN_USE);
+        sql.run(`DELETE FROM sessions`);
+        sql.run(
+          `INSERT OR REPLACE INTO account (id, account_id, email, status, created_at) VALUES (1, ?, ?, 'pending', ?)`,
+          accountId,
+          email,
+          deps.now(),
+        );
+      });
+      return c.json({ accountId, verificationRequired: true, flow });
+    }
     sql.transaction(() => {
+      if (account(sql)?.root_pub) throw conflict(IN_USE);
       sql.run(`DELETE FROM account`);
       sql.run(`DELETE FROM sessions`);
       sql.run(`DELETE FROM email_flows`);
       sql.run(
-        `INSERT INTO account (id, account_id, email, status, created_at) VALUES (1, ?, ?, ?, ?)`,
+        `INSERT INTO account (id, account_id, email, status, created_at) VALUES (1, ?, ?, 'active', ?)`,
         accountId,
         email,
-        verify ? "pending" : "active",
         deps.now(),
       );
     });
-    if (verify) {
-      const flow = await sendCode(deps, email, "verification", await requesterNet(c, deps));
-      return c.json({ accountId, verificationRequired: true, flow });
-    }
     return c.json({ accountId, verificationRequired: false, ...(await createSession(deps, "registration", null)) });
   });
 
@@ -166,7 +177,15 @@ export function authRoutes(app: Hono, deps: Deps) {
     const platform = label(d.platform, "平台");
     const now = deps.now();
     sql.transaction(() => {
-      if (requireAccount(sql).root_pub) throw conflict("这个账号已经完成初始化。");
+      const reg = one<{ expires_at: number }>(
+        sql,
+        `SELECT expires_at FROM sessions WHERE token_hash = ? AND kind = 'registration'`,
+        s.tokenHash,
+      );
+      if (!reg || reg.expires_at <= now) throw unauthorized("注册已过期，请重新注册。");
+      const cur = requireAccount(sql);
+      if (cur.root_pub) throw conflict("这个账号已经完成初始化。");
+      if (cur.status !== "active") throw unauthorized("注册已过期，请重新注册。");
       sql.run(
         `UPDATE account SET root_pub = ?, recovery_generation = 1, recovery_sign_pub = ?, recovery_box_pub = ?,
           root_recovery_sealed = ?, root_recovery_sig = ? WHERE id = 1`,

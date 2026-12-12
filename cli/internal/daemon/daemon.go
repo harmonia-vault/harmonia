@@ -137,6 +137,8 @@ func session(ctx context.Context, a *app.App, logf func(string, ...any), u *upda
 		case errors.Is(err, app.ErrRevokedLocal):
 			logf("本设备已被移除，本机数据已清除")
 			return false
+		case errors.Is(err, app.ErrDeviceChanged):
+			return false
 		default:
 			logf("同步失败：%v", err)
 			return true
@@ -154,8 +156,9 @@ func session(ctx context.Context, a *app.App, logf func(string, ...any), u *upda
 		case <-ctx.Done():
 			return
 		case <-revoked:
-			_ = a.HandleRevoked(api.ErrRevoked)
-			logf("本设备已被移除，本机数据已清除")
+			if err := a.HandleRevoked(api.ErrRevoked); errors.Is(err, app.ErrRevokedLocal) {
+				logf("本设备已被移除，本机数据已清除")
+			}
 			return
 		case <-trigger:
 			if !syncNow() {

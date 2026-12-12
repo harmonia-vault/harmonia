@@ -29,9 +29,13 @@ export function b64(bytes: Uint8Array): string {
 }
 
 export function unb64(s: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]*$/.test(s)) throw bad("编码格式不对。");
-  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4));
-  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  if (s.length % 4 === 1 || !/^[A-Za-z0-9_-]*$/.test(s)) throw bad("编码格式不对。");
+  try {
+    const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4));
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  } catch {
+    throw bad("编码格式不对。");
+  }
 }
 
 export const utf8 = (s: string) => new TextEncoder().encode(s);

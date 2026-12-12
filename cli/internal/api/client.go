@@ -152,7 +152,10 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any, o r
 		return &NetError{err}
 	}
 	defer res.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(res.Body, 64<<20))
+	data, err := io.ReadAll(io.LimitReader(res.Body, 64<<20))
+	if err != nil {
+		return &NetError{err}
+	}
 	if res.StatusCode != http.StatusOK {
 		var e struct{ Error, Message string }
 		if json.Unmarshal(data, &e) != nil || e.Error == "" {

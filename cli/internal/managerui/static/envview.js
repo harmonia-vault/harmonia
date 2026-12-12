@@ -1,6 +1,6 @@
 // 环境详情：引用了哪些变量库、最终有哪些变量、哪些同名变量被遮住。
 import { call } from './api.js';
-import { confirmBox, h, iconButton, labeled, mount, run, toast } from './dom.js';
+import { confirmBox, copyText, h, iconButton, labeled, mount, run, toast } from './dom.js';
 import { icon } from './icons.js';
 import { envDialog } from './envdialog.js';
 import { nameDialog } from './dialogs.js';
@@ -32,7 +32,8 @@ export function envView(ctx, envId) {
     const names = new Set(env.items.map((i) => i.name));
     for (const n of [...shown.keys()]) {
       const it = env.items.find((i) => i.name === n);
-      if (!names.has(n) || !it) shown.delete(n);
+      const meta = it && info.get(it.vaultId)?.get(it.source);
+      if (!names.has(n) || !it || meta?.broken) shown.delete(n);
       else shown.set(n, await valueOf(it));
     }
   }
@@ -81,7 +82,7 @@ export function envView(ctx, envId) {
     };
     const copy = iconButton('copy', `复制 ${it.name} 的值`, { disabled: v.broken });
     copy.onclick = () => run(copy, '', null, async () => {
-      await navigator.clipboard.writeText(await valueOf(it));
+      await copyText(() => valueOf(it));
       toast(`已复制 ${it.name} 的值。用完后请清空剪贴板。`);
     });
     const from = it.source === it.name ? vaultName(it.vaultId) : `${vaultName(it.vaultId)} / ${it.source}`;

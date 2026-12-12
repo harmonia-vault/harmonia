@@ -129,9 +129,14 @@ export function touchVisibility(sql: Sql, deviceIds: string[], seq: number) {
   for (const id of deviceIds) sql.run(`UPDATE devices SET visibility_seq = ? WHERE id = ?`, seq, id);
 }
 
-/** 被授权某个环境的全部设备。 */
+/** 被授权某个环境的全部活跃设备。 */
 export function devicesWithEnv(sql: Sql, envId: string): string[] {
-  return sql.all<{ device_id: string }>(`SELECT device_id FROM grants WHERE environment_id = ?`, envId).map((g) => g.device_id);
+  return sql
+    .all<{ device_id: string }>(
+      `SELECT g.device_id FROM grants g JOIN devices d ON d.id = g.device_id WHERE g.environment_id = ? AND d.status = 'active'`,
+      envId,
+    )
+    .map((g) => g.device_id);
 }
 
 /** 全部活跃的客户端设备。 */

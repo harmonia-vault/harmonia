@@ -108,7 +108,9 @@ class _DevicesTabState extends State<DevicesTab> {
       for (final d in c.vault.devices)
         if (!d.isManager) d,
     ];
-    final me = c.vault.config!.deviceId;
+    final cfg = c.vault.config;
+    if (cfg == null) return const SizedBox.shrink();
+    final me = cfg.deviceId;
     final hasPending = _pending.isNotEmpty || c.approvals.isNotEmpty;
     return AppTabPage(
       title: '设备',

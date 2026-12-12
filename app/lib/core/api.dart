@@ -152,24 +152,43 @@ class ApiClient {
     }
   }
 
+  WebSocket? _listenWs;
+
+  /// 主动关闭当前推送连接（后台、锁屏、退出或销毁时调用）。
+  void closeListen() {
+    final ws = _listenWs;
+    _listenWs = null;
+    if (ws != null) unawaited(ws.close().catchError((_) {}));
+  }
+
   /// 保持推送连接，直到连接断开；收到提示时调用 [onEvent]。
-  Future<void> listen(void Function(Map<String, dynamic> event) onEvent) async {
+  Future<void> listen(
+    Future<void> Function(Map<String, dynamic> event) onEvent, {
+    void Function()? onOpen,
+  }) async {
     final token = await deviceToken();
     final wsUrl = '${base.replaceFirst('http', 'ws')}/api/v1/events';
     final ws = await WebSocket.connect(wsUrl, headers: {'authorization': 'Bearer $token'})
         .timeout(const Duration(seconds: 20));
-    final ping = Timer.periodic(const Duration(seconds: 30), (_) => ws.add('ping'));
+    _listenWs = ws;
+    onOpen?.call();
+    final ping = Timer.periodic(const Duration(seconds: 30), (_) {
+      try {
+        ws.add('ping');
+      } catch (_) {}
+    });
     try {
       await for (final msg in ws) {
         if (msg is! String || msg == 'pong') continue;
         final ev = (jsonDecode(msg) as Map).cast<String, dynamic>();
         if (ev['type'] == 'revoked') throw RevokedException();
-        onEvent(ev);
+        await onEvent(ev);
       }
       if (ws.closeCode == 4001) throw RevokedException();
     } finally {
+      if (identical(_listenWs, ws)) _listenWs = null;
       ping.cancel();
-      await ws.close();
+      await ws.close().catchError((_) {});
     }
   }
 

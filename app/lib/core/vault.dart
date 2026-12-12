@@ -153,6 +153,7 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
   /// 清除内存中的全部密钥和状态；本机保存的数据不变，解锁后可再 [load]。
   void lock() {
     _lockGeneration++;
+    api?.closeListen();
     localKey = null;
     config = null;
     api = null;
@@ -163,6 +164,9 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
     _vaultKeys.clear();
   }
 
+  /// 主动关闭推送连接。
+  void closeListen() => api?.closeListen();
+
   // ---- 同步 ----
 
   Future<void>? _syncing;
@@ -170,10 +174,11 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
   /// 推送和操作完成后的同步可能同时发生；排队执行，避免并发改写缓存和本机文件。
   @override
   Future<void> sync({bool full = false}) {
+    final generation = _lockGeneration;
     final prev = _syncing;
     final run = () async {
       if (prev != null) await prev.catchError((_) {});
-      await _sync(full: full);
+      await _sync(generation, full: full);
     }();
     _syncing = run;
     return run.whenComplete(() {
@@ -181,20 +186,21 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
     });
   }
 
-  Future<void> _sync({bool full = false}) async {
-    final generation = _lockGeneration;
+  Future<void> _sync(int generation, {bool full = false}) async {
+    final client = api;
+    if (client == null || generation != _lockGeneration) return;
     final since = full ? 0 : cache.seq;
     Map<String, dynamic> res;
     try {
-      res = await api!.device('GET', '/api/v1/sync?since=$since');
+      res = await client.device('GET', '/api/v1/sync?since=$since');
     } on RevokedException {
       if (generation != _lockGeneration) return;
       await wipe();
       rethrow;
     }
     if (generation != _lockGeneration) return;
-    if ((res['seq'] as int) < since) return _sync(full: true);
-    final next = since == 0 ? SyncCache() : cache;
+    if ((res['seq'] as int) < since) return _sync(generation, full: true);
+    final next = since == 0 ? SyncCache() : SyncCache.fromJson((jsonDecode(jsonEncode(cache.toJson())) as Map).cast<String, dynamic>());
     // 能看到的变量范围变了时服务端下发完整列表，整体替换（docs/protocol.md 3.4）。
     if (since == 0 || res['full'] == true) next.variables = {};
     next
@@ -219,33 +225,45 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
         m[v['name'] as String] = CachedVariable(v['value'] as String, int.parse(v['keyVersion'] as String));
       }
     }
+    final unlocked = _verifyKeys(next);
     cache = next;
-    _unlockKeys();
+    _vaultKeys
+      ..clear()
+      ..addAll(unlocked.vaultKeys);
+    root = unlocked.root;
     await files.write(_cacheKey, jsonEncode(cache.toJson()));
   }
 
   /// 校验并解开库钥与（管理设备的）账号根密钥。
   void _unlockKeys() {
+    final unlocked = _verifyKeys(cache);
+    _vaultKeys
+      ..clear()
+      ..addAll(unlocked.vaultKeys);
+    root = unlocked.root;
+  }
+
+  ({Map<String, Uint8List> vaultKeys, SignKey? root}) _verifyKeys(SyncCache target) {
     final rootPub = unb64(config!.rootPub);
-    _vaultKeys.clear();
-    for (final e in cache.envelopes) {
+    final keys = <String, Uint8List>{};
+    for (final e in target.envelopes) {
       final sealed = unb64(e.sealed);
       if (!crypto.verify(rootPub, envelopeMsg(e.vaultId, e.keyVersion, config!.deviceId, sealed), unb64(e.sig))) {
         throw VaultException('服务器下发的变量库密钥签名无效，已停止。请确认服务器地址是否正确。');
       }
-      _vaultKeys[e.vaultId] = crypto.open(boxKey!, sealed);
+      keys[e.vaultId] = crypto.open(boxKey!, sealed);
     }
-    final sealedRoot = cache.manager?['rootSealed'] as String?;
+    final sealedRoot = target.manager?['rootSealed'] as String?;
+    SignKey? nextRoot;
     if (sealedRoot != null) {
       final seed = crypto.open(boxKey!, unb64(sealedRoot));
       final r = crypto.signKeyFromSeed(seed);
       if (b64(r.pub) != config!.rootPub) {
         throw VaultException('账号密钥与本机记录不一致，已停止。请确认服务器地址是否正确。');
       }
-      root = r;
-    } else {
-      root = null;
+      nextRoot = r;
     }
+    return (vaultKeys: keys, root: nextRoot);
   }
 
   @override
@@ -270,20 +288,26 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
   /// 解不开的变量名，按名称排序。它们仍然可以删除或重新写入。
   List<String> brokenVariables(String vaultId) => _decryptAll(vaultId).broken;
 
-  /// 解密一个环境里的变量，键是环境里的名字（改名后的）。解不开的变量不在其中。
-  Map<String, VarEntry> envEntries(String envId) {
-    final decrypted = <String, Map<String, VarEntry>>{};
+  /// 一次性解密环境引用的变量库，返回可读取的变量和解不开的变量名（按环境内名称）；跳过本机没有密钥的变量库。
+  ({Map<String, VarEntry> entries, Set<String> broken}) envSnapshot(String envId) {
+    final decrypted = <String, ({Map<String, VarEntry> entries, Set<String> broken})>{};
     final out = <String, VarEntry>{};
+    final broken = <String>{};
     for (final it in environment(envId).items) {
-      final vals = decrypted.putIfAbsent(
-        it.vaultId,
-        () => _vaultKeys.containsKey(it.vaultId) ? entries(it.vaultId) : {},
-      );
-      final e = vals[it.source];
+      final res = decrypted.putIfAbsent(it.vaultId, () {
+        if (!_vaultKeys.containsKey(it.vaultId)) return (entries: {}, broken: {});
+        final d = _decryptAll(it.vaultId);
+        return (entries: d.entries, broken: d.broken.toSet());
+      });
+      final e = res.entries[it.source];
       if (e != null) out[it.name] = e;
+      if (res.broken.contains(it.source)) broken.add(it.name);
     }
-    return out;
+    return (entries: out, broken: broken);
   }
+
+  /// 解密一个环境里的变量，键是环境里的名字（改名后的）。解不开的变量不在其中。
+  Map<String, VarEntry> envEntries(String envId) => envSnapshot(envId).entries;
 
   ({Map<String, VarEntry> entries, List<String> broken}) _decryptAll(String vaultId) {
     final key = _vaultKey(vaultId);
@@ -439,14 +463,21 @@ class Vault with VaultDevices, VaultApprovals, VaultEnvironments, VaultRecovery 
   // ---- 推送 ----
 
   /// 保持推送连接；收到变化时同步并回调，收到配对请求、批准请求时分别回调。连接断开时返回或抛出。
-  Future<void> listen(void Function() onChanged, void Function() onPairing, void Function() onApproval) async {
-    await api!.listen((ev) async {
-      if (ev['type'] == 'pairing') onPairing();
-      if (ev['type'] == 'approval') onApproval();
+  Future<void> listen(
+    Future<void> Function() onChanged,
+    Future<void> Function() onPairing,
+    Future<void> Function() onApproval, {
+    void Function()? onOpen,
+  }) async {
+    final client = api;
+    if (client == null) return;
+    await client.listen((ev) async {
+      if (ev['type'] == 'pairing') await onPairing();
+      if (ev['type'] == 'approval') await onApproval();
       if (ev['type'] == 'changed') {
         await sync();
-        onChanged();
+        await onChanged();
       }
-    });
+    }, onOpen: onOpen);
   }
 }

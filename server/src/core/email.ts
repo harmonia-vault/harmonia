@@ -59,13 +59,13 @@ export async function sendCode(deps: Deps, email: string, purpose: CodeEmailPurp
   if (!deps.mailer.available) {
     throw new ApiError(503, "email_unavailable", "服务器没有配置发信，暂时无法发送验证码。请联系服务器管理员。");
   }
-  checkBudget(deps, net);
-  const now = deps.now();
   const code = randomCode();
   const flow = randomB64(32);
   const flowHash = await hash(flow);
   const codeHash = await hash(`${purpose}:${code}`);
   deps.sql.transaction(() => {
+    checkBudget(deps, net);
+    const now = deps.now();
     deps.sql.run(`DELETE FROM email_flows WHERE purpose = ? AND net = ?`, purpose, net);
     deps.sql.run(
       `INSERT INTO email_flows (flow_hash, purpose, net, code_hash, expires_at, attempts) VALUES (?, ?, ?, ?, ?, 0)`,
@@ -85,19 +85,25 @@ export async function sendCode(deps: Deps, email: string, purpose: CodeEmailPurp
 export async function checkCode(deps: Deps, purpose: CodeEmailPurpose, flow: unknown, input: unknown): Promise<void> {
   const code = normalizeCode(input);
   const flowHash = typeof flow === "string" && flow ? await hash(flow) : "";
-  const row = one<{ code_hash: string; expires_at: number; attempts: number }>(
-    deps.sql,
-    `SELECT * FROM email_flows WHERE flow_hash = ? AND purpose = ?`,
-    flowHash,
-    purpose,
-  );
-  if (!row || row.expires_at <= deps.now() || row.attempts >= MAX_ATTEMPTS) {
-    throw bad("验证码已失效，请重新获取。");
-  }
-  if (row.code_hash !== (await hash(`${purpose}:${code}`))) {
-    deps.sql.run(`UPDATE email_flows SET attempts = attempts + 1 WHERE flow_hash = ?`, flowHash);
-    const left = MAX_ATTEMPTS - row.attempts - 1;
-    throw bad(left > 0 ? `验证码不对，还可以再试 ${left} 次。` : "验证码已失效，请重新获取。");
-  }
-  deps.sql.run(`DELETE FROM email_flows WHERE flow_hash = ?`, flowHash);
+  const codeHash = await hash(`${purpose}:${code}`);
+  // 输错时先提交 attempts + 1，再在事务外抛错，避免事务回滚吞掉失败次数。
+  const err = deps.sql.transaction(() => {
+    const row = one<{ code_hash: string; expires_at: number; attempts: number }>(
+      deps.sql,
+      `SELECT * FROM email_flows WHERE flow_hash = ? AND purpose = ?`,
+      flowHash,
+      purpose,
+    );
+    if (!row || row.expires_at <= deps.now() || row.attempts >= MAX_ATTEMPTS) {
+      return bad("验证码已失效，请重新获取。");
+    }
+    if (row.code_hash !== codeHash) {
+      deps.sql.run(`UPDATE email_flows SET attempts = attempts + 1 WHERE flow_hash = ?`, flowHash);
+      const left = MAX_ATTEMPTS - row.attempts - 1;
+      return bad(left > 0 ? `验证码不对，还可以再试 ${left} 次。` : "验证码已失效，请重新获取。");
+    }
+    deps.sql.run(`DELETE FROM email_flows WHERE flow_hash = ?`, flowHash);
+    return null;
+  });
+  if (err) throw err;
 }

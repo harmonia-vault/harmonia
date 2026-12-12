@@ -168,3 +168,16 @@ func TestServeExitsWhenRevoked(t *testing.T) {
 		t.Fatal("设备被撤销后保管进程没有退出")
 	}
 }
+
+func TestStoreGetPrefersNewestPut(t *testing.T) {
+	s := NewStore()
+	item := api.ApprovalItem{EnvironmentID: "e", Name: "K"}
+	s.Put(auth("a1", "all", 0, 0, Value{"e", "K", "old"}))
+	s.Put(auth("a2", "all", 0, 0, Value{"e", "K", "new"}))
+	for range 30 {
+		got := s.Get([]api.ApprovalItem{item}, 0, 100)
+		if len(got) != 1 || got[0].Value != "new" {
+			t.Fatalf("同名变量应稳定返回最新保存的值，得到 %+v", got)
+		}
+	}
+}

@@ -380,11 +380,60 @@ class _AuthorizationsSectionState extends State<AuthorizationsSection> {
     if (ok) await _load();
   }
 
-  String _label(AuthorizationInfo x) {
-    final names = [for (final it in x.items) '${widget.c.vault.envDef(it.envId)?.name ?? '未知环境'}：${it.name}'];
+  Widget _authorization(AuthorizationInfo x) {
+    final environments = <String, List<String>>{};
+    for (final it in x.items) {
+      (environments[it.envId] ??= []).add(it.name);
+    }
+    final secondary = TextStyle(color: context.palette.mute, fontSize: 13, height: 1.5);
     final scope = x.scope == scopeTerminal ? '仅发起请求的终端' : '这台电脑上的所有程序';
     final until = x.expiresAt == 0 ? '长期' : '到 ${formatTime(x.expiresAt)}';
-    return '${names.join('、')}\n$scope · $until';
+    return Padding(
+      padding: const EdgeInsets.all(Space.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final (i, entry) in environments.entries.indexed) ...[
+                      if (i > 0) const SizedBox(height: Space.md),
+                      Text(widget.c.vault.envDef(entry.key)?.name ?? '未知环境', style: secondary),
+                      const SizedBox(height: Space.xs),
+                      for (final name in entry.value)
+                        Text(name, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, height: 1.5)),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: Space.sm),
+              TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(48, 44),
+                  padding: const EdgeInsets.symmetric(horizontal: Space.md),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => _end(x),
+                child: const Text('结束'),
+              ),
+            ],
+          ),
+          const SizedBox(height: Space.sm),
+          Wrap(
+            spacing: Space.md,
+            runSpacing: Space.xs,
+            children: [
+              Text(scope, style: secondary),
+              Text(until, style: secondary),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -398,11 +447,10 @@ class _AuthorizationsSectionState extends State<AuthorizationsSection> {
         Card(
           child: Column(
             children: [
-              for (final x in list)
-                ListTile(
-                  title: Text(_label(x)),
-                  trailing: TextButton(onPressed: () => _end(x), child: const Text('结束')),
-                ),
+              for (final (i, x) in list.indexed) ...[
+                if (i > 0) const Divider(indent: Space.lg, endIndent: Space.lg),
+                _authorization(x),
+              ],
             ],
           ),
         ),

@@ -170,7 +170,7 @@ export class Account extends DurableObject<Env> {
 
   async fetch(req: Request): Promise<Response> {
     if (!this.exists()) {
-      if (new URL(req.url).pathname !== "/api/v1/register") {
+      if (req.method !== "POST" || new URL(req.url).pathname !== "/api/v1/register") {
         return Response.json({ error: "not_found", message: "这个账号不存在。" }, { status: 404 });
       }
       migrate(this.sql);

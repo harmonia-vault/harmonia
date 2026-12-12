@@ -236,10 +236,11 @@ func shadowProblems(cache *state.Cache, e api.Environment) []string {
 }
 
 func mask(v string) string {
-	if len(v) <= 4 {
+	r := []rune(v)
+	if len(r) <= 4 {
 		return "****"
 	}
-	return v[:2] + strings.Repeat("*", 6) + v[len(v)-2:]
+	return string(r[:2]) + strings.Repeat("*", 6) + string(r[len(r)-2:])
 }
 
 // noteLine 是列表里显示的备注：多行备注只显示第一行。

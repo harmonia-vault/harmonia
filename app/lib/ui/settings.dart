@@ -206,7 +206,8 @@ class _SettingsTabState extends State<SettingsTab> {
 
   @override
   Widget build(BuildContext context) {
-    final cfg = c.vault.config!;
+    final cfg = c.vault.config;
+    if (cfg == null) return const SizedBox.shrink();
     final p = context.palette;
     final allSections = <Widget>[
       const SectionTitle('账号', topPadding: 0),

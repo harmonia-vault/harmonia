@@ -185,3 +185,29 @@ func TestWriteSealsForEachManager(t *testing.T) {
 		t.Fatal("没有管理设备时不能发起写入请求")
 	}
 }
+
+func TestWriteDeleteOnlyEncodesEmptySetArray(t *testing.T) {
+	p, r, _ := setup(t)
+	managers := []api.ManagerKey{{ID: "m1", BoxPub: hc.B64(p.manager.Pub[:])}}
+	del := []api.ApprovalItem{{EnvironmentID: "env", Name: "OLD"}}
+	p.decide = func(id string, _ api.ApprovalDetail, payload string) api.Event {
+		var pl struct {
+			Sealed []struct{ ManagerID, Sealed string }
+		}
+		if err := json.Unmarshal([]byte(payload), &pl); err != nil || len(pl.Sealed) != 1 {
+			t.Fatalf("%s %v", payload, err)
+		}
+		sealed, _ := hc.UnB64(pl.Sealed[0].Sealed)
+		plain, err := p.manager.Open(sealed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(plain), `"set":[]`) {
+			t.Fatalf("仅删除时 set 应编码为空数组 []，得到 %s", string(plain))
+		}
+		return api.Event{Type: "approved"}
+	}
+	if err := r.Write(context.Background(), managers, nil, del); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -180,6 +180,7 @@ type DeviceGrant struct {
 
 // NewEnvelope 是提交的一份库钥封装；Recipient 是设备 ID 或 recovery。
 type NewEnvelope struct {
+	VaultID    string `json:"vaultId,omitempty"`
 	Recipient  string `json:"recipient"`
 	KeyVersion string `json:"keyVersion"`
 	Sealed     string `json:"sealed"`

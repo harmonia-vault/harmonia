@@ -77,15 +77,15 @@ class _EnvironmentPageState extends State<EnvironmentPage> with LeaveWhenGone {
     final def = c.vault.envDef(env.id);
     final p = context.palette;
     Map<String, VarEntry> values;
-    final broken = <String>{};
+    Set<String> broken;
     String? error;
     try {
-      values = c.vault.envEntries(env.id);
-      for (final i in env.items) {
-        if (c.vault.brokenVariables(i.vaultId).contains(i.source)) broken.add(i.name);
-      }
+      final snap = c.vault.envSnapshot(env.id);
+      values = snap.entries;
+      broken = snap.broken;
     } catch (e) {
       values = {};
+      broken = {};
       error = errorText(e);
     }
     String origin(EnvItem i) {

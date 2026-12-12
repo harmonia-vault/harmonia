@@ -70,20 +70,26 @@ export class Fcm implements Sender {
   }
 
   async send(reg: Registration, msg: Message): Promise<SendResult> {
-    let res: Response;
-    try {
-      res = await this.fetcher(`https://fcm.googleapis.com/v1/projects/${this.account.project_id}/messages:send`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${await this.accessToken()}`, "content-type": "application/json" },
-        body: JSON.stringify(fcmMessage(reg, msg)),
-      });
-    } catch (e) {
-      console.error("FCM 请求失败", e);
-      return "failed";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let res: Response;
+      try {
+        res = await this.fetcher(`https://fcm.googleapis.com/v1/projects/${this.account.project_id}/messages:send`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${await this.accessToken()}`, "content-type": "application/json" },
+          body: JSON.stringify(fcmMessage(reg, msg)),
+        });
+      } catch (e) {
+        console.error("FCM 请求失败", e);
+        return "failed";
+      }
+      if (res.status === 401) {
+        this.token = null;
+        if (attempt === 0) continue;
+      }
+      const result = classifyFcm(res.status, res.status === 200 ? null : await res.json().catch(() => null));
+      if (result === "failed") console.error(`FCM 返回 ${res.status}`);
+      return result;
     }
-    if (res.status === 401) this.token = null;
-    const result = classifyFcm(res.status, res.status === 200 ? null : await res.json().catch(() => null));
-    if (result === "failed") console.error(`FCM 返回 ${res.status}`);
-    return result;
+    return "failed";
   }
 }

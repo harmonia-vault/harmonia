@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app/controller.dart';
+import '../app/platform.dart';
 import '../core/crypto.dart' show VarEntry;
 import 'app_scope.dart';
 import 'env_page.dart' show EnvironmentPage, refSummary;
@@ -129,11 +130,11 @@ class _VariableListState extends State<VariableList> {
                         IconButton(
                           tooltip: '复制',
                           icon: const Icon(Icons.copy_rounded),
-                          onPressed: () {
+                          onPressed: () async {
                             if (!AppScope.isSimulated(context)) {
-                              Clipboard.setData(ClipboardData(text: r.entry!.value));
+                              await copySensitive(r.entry!.value);
                             }
-                            toast(context, '已复制 ${r.name}');
+                            if (context.mounted) toast(context, '已复制 ${r.name}');
                           },
                         ),
                       ],

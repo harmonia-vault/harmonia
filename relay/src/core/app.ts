@@ -67,10 +67,16 @@ export function createRelayApp(deps: RelayDeps): Hono {
     if (!claimed) return c.json({});
     const result = await deps.sender.send(claimed.reg, msg);
     if (result === "gone") {
-      deps.registry.forget(claimed.hash);
-      throw notFound("这台手机的推送令牌已失效，请在 App 中重新开启后台通知。");
+      if (deps.registry.forget(claimed.hash, claimed.reg.token)) {
+        throw notFound("这台手机的推送令牌已失效，请在 App 中重新开启后台通知。");
+      }
+      deps.registry.unclaimMerge(claimed.hash, msg.type);
+      throw new ApiError(503, "internal", "推送令牌刚刚更新，请稍后重试。");
     }
-    if (result === "failed") throw new ApiError(503, "internal", "推送服务暂时不可用，请稍后再试。");
+    if (result === "failed") {
+      deps.registry.unclaimMerge(claimed.hash, msg.type);
+      throw new ApiError(503, "internal", "推送服务暂时不可用，请稍后再试。");
+    }
     return c.json({});
   });
 

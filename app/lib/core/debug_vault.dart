@@ -211,8 +211,13 @@ class DebugVault extends Vault with DebugApprovals, DebugShell {
   }
 
   @override
-  Future<void> listen(void Function() onChanged, void Function() onPairing, void Function() onApproval) =>
-      _listening.future;
+  void closeListen() => close();
+
+  @override
+  Future<void> listen(Future<void> Function() onChanged, Future<void> Function() onPairing, Future<void> Function() onApproval, {void Function()? onOpen}) {
+    onOpen?.call();
+    return _listening.future;
+  }
   @override
   Future<void> sync({bool full = false}) async => check();
   @override
@@ -298,14 +303,16 @@ class DebugVault extends Vault with DebugApprovals, DebugShell {
   ]..sort();
 
   @override
-  Map<String, VarEntry> envEntries(String envId) {
-    final out = <String, VarEntry>{};
-    for (final it in environment(envId).items) {
-      final e = entries(it.vaultId)[it.source];
-      if (e != null) out[it.name] = e;
-    }
-    return out;
+  ({Map<String, VarEntry> entries, Set<String> broken}) envSnapshot(String envId) {
+    final items = environment(envId).items;
+    return (
+      entries: {for (final it in items) it.name: ?entries(it.vaultId)[it.source]},
+      broken: {for (final it in items) if (_broken.contains('${it.vaultId}/${it.source}')) it.name},
+    );
   }
+
+  @override
+  Map<String, VarEntry> envEntries(String envId) => envSnapshot(envId).entries;
 
   @override
   Future<String> createVault(String name) async {

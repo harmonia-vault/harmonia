@@ -25,11 +25,13 @@ type Auth struct {
 	Session   int                `json:"session"`
 	Items     []api.ApprovalItem `json:"items"`
 	Values    []Value            `json:"values,omitempty"`
+	seq       uint64
 }
 
 // Store 是保管进程内存里的授权，可以并发使用。
 type Store struct {
 	mu    sync.Mutex
+	seq   uint64
 	auths map[string]*Auth
 }
 
@@ -43,6 +45,8 @@ func (s *Store) Put(a Auth) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.seq++
+	a.seq = s.seq
 	s.auths[a.ID] = &a
 }
 
@@ -62,13 +66,15 @@ func (s *Store) Get(items []api.ApprovalItem, session int, nowMs int64) []Value 
 		want[[2]string{it.EnvironmentID, it.Name}] = true
 	}
 	found := map[[2]string]Value{}
+	bestSeq := map[[2]string]uint64{}
 	for _, a := range s.auths {
 		if !a.usable(session, nowMs) {
 			continue
 		}
 		for _, v := range a.Values {
-			if key := [2]string{v.EnvironmentID, v.Name}; want[key] {
+			if key := [2]string{v.EnvironmentID, v.Name}; want[key] && a.seq > bestSeq[key] {
 				found[key] = v
+				bestSeq[key] = a.seq
 			}
 		}
 	}
@@ -111,6 +117,17 @@ func (s *Store) Held(id string) bool {
 	defer s.mu.Unlock()
 	_, ok := s.auths[id]
 	return ok
+}
+
+// IDs 返回当前持有的全部授权 ID 快照。
+func (s *Store) IDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.auths))
+	for id := range s.auths {
+		out = append(out, id)
+	}
+	return out
 }
 
 // End 结束一项授权，返回是否持有过。

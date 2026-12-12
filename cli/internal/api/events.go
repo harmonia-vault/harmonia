@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -19,16 +20,42 @@ type Event struct {
 	Result *ApprovalResult `json:"result"`
 }
 
+// dialWS 建立带设备令牌的推送连接；握手遇到 401 时清掉缓存令牌并重新登录一次。
+func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, error) {
+	wsURL := "ws" + strings.TrimPrefix(c.Base, "http") + path
+	for attempt := 0; ; attempt++ {
+		token, err := c.DeviceToken(ctx)
+		if err != nil {
+			return nil, err
+		}
+		h := http.Header{}
+		h.Set("authorization", "Bearer "+token)
+		conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: h, HTTPClient: c.HTTP})
+		if err == nil {
+			return conn, nil
+		}
+		if resp != nil {
+			data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+			var e struct{ Error string }
+			_ = json.Unmarshal(data, &e)
+			if e.Error == "device_revoked" {
+				return nil, ErrRevoked
+			}
+			if attempt == 0 && (resp.StatusCode == http.StatusUnauthorized || e.Error == "unauthorized") {
+				c.mu.Lock()
+				c.token = ""
+				c.mu.Unlock()
+				continue
+			}
+		}
+		return nil, err
+	}
+}
+
 // Listen 保持一条推送连接，直到 ctx 结束或连接断开；每收到一条提示调用 onEvent。
 func (c *Client) Listen(ctx context.Context, onEvent func(Event)) error {
-	token, err := c.DeviceToken(ctx)
-	if err != nil {
-		return err
-	}
-	wsURL := "ws" + strings.TrimPrefix(c.Base, "http") + "/api/v1/events"
-	h := http.Header{}
-	h.Set("authorization", "Bearer "+token)
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: h, HTTPClient: c.HTTP})
+	conn, err := c.dialWS(ctx, "/api/v1/events")
 	if err != nil {
 		return err
 	}

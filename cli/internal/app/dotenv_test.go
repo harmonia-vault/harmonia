@@ -38,3 +38,21 @@ func TestParseDotenv(t *testing.T) {
 		t.Errorf("出错的行不对：%v（%v）", lines, errs)
 	}
 }
+
+func TestParseDotenvEmptySlicesNonNil(t *testing.T) {
+	_, names, errs := ParseDotenv("FOO=bar\n")
+	if errs == nil || len(errs) != 0 {
+		t.Errorf("无解析错误时 errs 应为非 nil 空切片，得到 %#v", errs)
+	}
+	if !reflect.DeepEqual(names, []string{"FOO"}) {
+		t.Errorf("names 不对：%#v", names)
+	}
+
+	_, names, errs = ParseDotenv("# 仅注释\n")
+	if names == nil || len(names) != 0 {
+		t.Errorf("无变量时 names 应为非 nil 空切片，得到 %#v", names)
+	}
+	if errs == nil || len(errs) != 0 {
+		t.Errorf("仅注释时 errs 应为非 nil 空切片，得到 %#v", errs)
+	}
+}

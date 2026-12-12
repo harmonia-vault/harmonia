@@ -4,12 +4,13 @@ import { icon } from './icons.js';
 export function h(tag, props, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
-    if (v == null || v === false) continue;
-    if (k === 'class') el.className = v;
-    else if (k === 'text') el.textContent = v;
-    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k.includes('-') || k === 'for' || k === 'role' || !(k in el)) el.setAttribute(k, v === true ? '' : v);
-    else el[k] = v;
+    if (v == null) continue;
+    if (k === 'class') { if (v) el.className = v; }
+    else if (k === 'text') { if (v !== false) el.textContent = v; }
+    else if (k.startsWith('on')) { if (v) el.addEventListener(k.slice(2), v); }
+    else if (k.includes('-') || k === 'for' || k === 'role' || !(k in el)) {
+      if (v !== false) el.setAttribute(k, v === true ? '' : v);
+    } else el[k] = v;
   }
   for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid);
   return el;
@@ -23,6 +24,21 @@ export function toast(message, kind = 'info') {
   const el = h('div', { class: `toast ${kind}`, text: message });
   document.getElementById('toasts').append(el);
   setTimeout(() => el.remove(), kind === 'error' ? 8000 : 5000);
+}
+
+// copyText 异步取文本后写入剪贴板：在用户点击同步栈里启动 ClipboardItem，避免 Safari 过期用户激活。
+export async function copyText(getText) {
+  const promise = Promise.resolve().then(getText);
+  if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': promise.then((t) => new Blob([t], { type: 'text/plain' })) })]);
+      return;
+    } catch (err) {
+      await promise;
+      throw err;
+    }
+  }
+  await navigator.clipboard.writeText(await promise);
 }
 
 // 口令输入框：不让浏览器和密码管理器保存或自动填充。
